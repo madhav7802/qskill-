@@ -1,0 +1,10 @@
+{
+  "name": "qskill-task-2-ecommerce",
+  "version": "1.0.0",
+  "description": "QSkill Internship Slab 2 Task 1 - Full Stack E-Commerce Web Application",
+  "type": "module",
+  "scripts": {
+    "start": "node --no-warnings src/server.js",
+    "test": "node --no-warnings --test tests/ecommerce.test.js"
+  }
+}

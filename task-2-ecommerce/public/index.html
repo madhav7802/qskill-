@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NovaMart — Full Stack E-Commerce</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">Nova<span>Mart</span></div>
+      <nav class="nav-tabs" aria-label="Main views">
+        <button type="button" class="tab-btn active" data-view="store">Store</button>
+        <button type="button" class="tab-btn" data-view="orders">My Orders</button>
+        <button type="button" class="tab-btn hidden" id="admin-tab-btn" data-view="admin">Admin Panel</button>
+      </nav>
+      <div class="topbar-actions">
+        <button type="button" id="cart-open-btn" class="btn btn-outline">
+          Cart (<span id="cart-count">0</span>)
+        </button>
+        <div id="auth-controls"></div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-shell">
+    <div id="toast-banner" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- Store View -->
+    <section id="view-store">
+      <div class="toolbar card">
+        <input type="search" id="search-input" placeholder="Search products..." aria-label="Search products" />
+        <select id="category-select" aria-label="Filter by category">
+          <option value="All">All Categories</option>
+        </select>
+        <input type="number" id="min-price" placeholder="Min $" min="0" step="1" aria-label="Minimum price" />
+        <input type="number" id="max-price" placeholder="Max $" min="0" step="1" aria-label="Maximum price" />
+        <select id="sort-select" aria-label="Sort products">
+          <option value="newest">Newest</option>
+          <option value="price_asc">Price: Low to High</option>
+          <option value="price_desc">Price: High to Low</option>
+          <option value="name_asc">Name: A to Z</option>
+        </select>
+        <button type="button" id="clear-filters-btn" class="btn btn-ghost">Reset</button>
+      </div>
+
+      <div id="products-grid" class="products-grid"></div>
+      <p id="products-empty" class="empty-msg hidden">No products matched your filters.</p>
+    </section>
+
+    <!-- Orders View -->
+    <section id="view-orders" class="hidden">
+      <div class="section-head">
+        <h1>Order History</h1>
+        <p class="muted">Track your submitted orders and line items.</p>
+      </div>
+      <div id="orders-list" class="orders-list"></div>
+    </section>
+
+    <!-- Admin View -->
+    <section id="view-admin" class="hidden">
+      <div class="admin-grid">
+        <div class="card">
+          <h2 id="product-form-title">Add New Product</h2>
+          <form id="admin-product-form" class="stack-form" novalidate>
+            <input type="hidden" id="prod-id" />
+            <div class="field">
+              <label for="prod-name">Product Name</label>
+              <input id="prod-name" required />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="prod-category">Category</label>
+                <input id="prod-category" placeholder="Electronics" required />
+              </div>
+              <div class="field">
+                <label for="prod-emoji">Icon Emoji</label>
+                <input id="prod-emoji" value="📦" maxlength="4" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="prod-price">Price ($)</label>
+                <input id="prod-price" type="number" step="0.01" min="0" required />
+              </div>
+              <div class="field">
+                <label for="prod-stock">Stock</label>
+                <input id="prod-stock" type="number" step="1" min="0" required />
+              </div>
+            </div>
+            <div class="field">
+              <label for="prod-desc">Description</label>
+              <textarea id="prod-desc" rows="3" required></textarea>
+            </div>
+            <div class="field-row">
+              <button type="submit" class="btn btn-primary" id="prod-submit-btn">Save Product</button>
+              <button type="button" class="btn btn-ghost hidden" id="prod-cancel-edit">Cancel Edit</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Manage Products</h2>
+          <div id="admin-products-list" class="admin-list"></div>
+        </div>
+      </div>
+
+      <div class="card mt-lg">
+        <h2>Customer Orders</h2>
+        <div id="admin-orders-list" class="orders-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Cart Drawer -->
+  <aside id="cart-drawer" class="drawer hidden" aria-label="Shopping Cart">
+    <div class="drawer-panel">
+      <div class="drawer-head">
+        <h2>Shopping Cart</h2>
+        <button type="button" id="cart-close-btn" class="btn btn-ghost">&times;</button>
+      </div>
+      <div id="cart-items" class="cart-items"></div>
+      <div class="drawer-foot">
+        <div class="subtotal-row">
+          <span>Subtotal</span>
+          <strong id="cart-subtotal">$0.00</strong>
+        </div>
+        <form id="checkout-form" class="stack-form" novalidate>
+          <h3>Checkout Details</h3>
+          <input id="ship-name" placeholder="Recipient Full Name" required />
+          <input id="ship-address" placeholder="Street Address" required />
+          <input id="ship-city" placeholder="City & Postal Code" required />
+          <button type="submit" class="btn btn-primary">Place Order</button>
+        </form>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Auth Modal -->
+  <div id="auth-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+    <div class="modal-card">
+      <div class="drawer-head">
+        <h2 id="auth-title">Sign In</h2>
+        <button type="button" id="auth-close-btn" class="btn btn-ghost">&times;</button>
+      </div>
+      <div class="auth-switch">
+        <button type="button" class="tab-btn active" data-auth-mode="login">Login</button>
+        <button type="button" class="tab-btn" data-auth-mode="register">Register</button>
+      </div>
+      <form id="auth-form" class="stack-form" novalidate>
+        <div class="field hidden" id="auth-name-field">
+          <label for="auth-name">Full Name</label>
+          <input id="auth-name" placeholder="Your Name" />
+        </div>
+        <div class="field">
+          <label for="auth-email">Email</label>
+          <input id="auth-email" type="email" placeholder="you@example.com" required />
+        </div>
+        <div class="field">
+          <label for="auth-password">Password</label>
+          <input id="auth-password" type="password" placeholder="Min 6 characters" required />
+        </div>
+        <button type="submit" class="btn btn-primary" id="auth-submit-btn">Sign In</button>
+      </form>
+      <div class="demo-box">
+        <small class="muted">Demo Accounts:</small>
+        <div class="demo-btns">
+          <button type="button" class="btn btn-outline btn-sm" id="fill-customer-btn">Customer Demo</button>
+          <button type="button" class="btn btn-outline btn-sm" id="fill-admin-btn">Admin Demo</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

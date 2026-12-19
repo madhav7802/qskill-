@@ -1,0 +1,10 @@
+{
+  "name": "qskill-task-3-realtime-chat",
+  "version": "1.0.0",
+  "description": "QSkill Internship Slab 2 Task 4 - Real-Time Chat & Collaboration Application",
+  "type": "module",
+  "scripts": {
+    "start": "node --no-warnings src/server.js",
+    "test": "node --no-warnings --test tests/chat.test.js"
+  }
+}

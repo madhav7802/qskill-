@@ -1,0 +1,7 @@
+node_modules/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+data/
+.DS_Store
+Thumbs.db

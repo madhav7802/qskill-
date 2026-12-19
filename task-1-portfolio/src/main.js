@@ -1,0 +1,241 @@
+import { portfolioData } from './data/portfolioData.js';
+import { escapeHtml, filterProjects, validateContactForm } from './utils/validation.js';
+import { renderNavbar } from './components/Navbar.js';
+import { renderSkillCard } from './components/SkillCard.js';
+import { renderProjectCard } from './components/ProjectCard.js';
+import { renderTimelineItem } from './components/TimelineItem.js';
+import { closeProjectModal, openProjectModal } from './components/Modal.js';
+
+const state = {
+  theme: localStorage.getItem('portfolio_theme') || 'light',
+  skillCategory: 'All',
+  projectCategory: 'All',
+  projectQuery: '',
+};
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('portfolio_theme', theme);
+}
+
+function toggleTheme() {
+  state.theme = state.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(state.theme);
+  return state.theme;
+}
+
+function renderProfile() {
+  const { profile } = portfolioData;
+  document.getElementById('profile-bio').textContent = profile.bio;
+  document.getElementById('card-name').textContent = profile.name;
+  document.getElementById('card-location').textContent = profile.location;
+
+  document.getElementById('hero-stats').innerHTML = profile.stats
+    .map(
+      (stat) => `
+      <div class="stat-box">
+        <span class="stat-value">${escapeHtml(stat.value)}</span>
+        <span class="stat-label">${escapeHtml(stat.label)}</span>
+      </div>
+    `
+    )
+    .join('');
+
+  document.getElementById('card-highlights').innerHTML = profile.highlights
+    .map((item) => `<li>${escapeHtml(item)}</li>`)
+    .join('');
+}
+
+function renderFilterButtons(container, categories, activeCategory, onSelect) {
+  container.innerHTML = categories
+    .map(
+      (cat) => `
+      <button
+        type="button"
+        class="filter-btn ${cat === activeCategory ? 'active' : ''}"
+        data-category="${escapeHtml(cat)}"
+        role="tab"
+        aria-selected="${cat === activeCategory}"
+      >${escapeHtml(cat)}</button>
+    `
+    )
+    .join('');
+
+  container.querySelectorAll('.filter-btn').forEach((btn) => {
+    btn.addEventListener('click', () => onSelect(btn.dataset.category));
+  });
+}
+
+function renderSkillsSection() {
+  const categories = ['All', ...new Set(portfolioData.skills.map((s) => s.category))];
+  const filtersEl = document.getElementById('skill-filters');
+  const gridEl = document.getElementById('skills-grid');
+
+  const update = () => {
+    renderFilterButtons(filtersEl, categories, state.skillCategory, (selected) => {
+      state.skillCategory = selected;
+      update();
+    });
+    const visible =
+      state.skillCategory === 'All'
+        ? portfolioData.skills
+        : portfolioData.skills.filter((s) => s.category === state.skillCategory);
+    gridEl.innerHTML = visible.map(renderSkillCard).join('');
+  };
+
+  update();
+}
+
+function renderProjectsSection() {
+  const categories = ['All', ...new Set(portfolioData.projects.map((p) => p.category))];
+  const filtersEl = document.getElementById('project-filters');
+  const gridEl = document.getElementById('projects-grid');
+  const emptyEl = document.getElementById('projects-empty');
+  const searchInput = document.getElementById('project-search');
+  const modalEl = document.getElementById('project-modal');
+
+  const update = () => {
+    renderFilterButtons(filtersEl, categories, state.projectCategory, (selected) => {
+      state.projectCategory = selected;
+      update();
+    });
+
+    const filtered = filterProjects(portfolioData.projects, {
+      category: state.projectCategory,
+      query: state.projectQuery,
+    });
+
+    gridEl.innerHTML = filtered.map(renderProjectCard).join('');
+    emptyEl.classList.toggle('hidden', filtered.length > 0);
+  };
+
+  searchInput.addEventListener('input', (event) => {
+    state.projectQuery = event.target.value;
+    update();
+  });
+
+  gridEl.addEventListener('click', (event) => {
+    const btn = event.target.closest('.view-project-btn');
+    if (!btn) return;
+    const project = portfolioData.projects.find((p) => p.id === btn.dataset.projectId);
+    openProjectModal(modalEl, project);
+  });
+
+  modalEl.addEventListener('click', (event) => {
+    if (event.target === modalEl || event.target.closest('#close-modal-btn')) {
+      closeProjectModal(modalEl);
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !modalEl.classList.contains('hidden')) {
+      closeProjectModal(modalEl);
+    }
+  });
+
+  update();
+}
+
+function renderTimelineSection() {
+  document.getElementById('experience-timeline').innerHTML = portfolioData.experience
+    .map(renderTimelineItem)
+    .join('');
+  document.getElementById('education-timeline').innerHTML = portfolioData.education
+    .map(renderTimelineItem)
+    .join('');
+}
+
+function setupContactSection() {
+  document.getElementById('contact-list').innerHTML = portfolioData.contact
+    .map((c) => `<li><strong>${escapeHtml(c.label)}</strong><span>${escapeHtml(c.value)}</span></li>`)
+    .join('');
+
+  const form = document.getElementById('contact-form');
+  const messageInput = document.getElementById('contact-message');
+  const charCount = document.getElementById('message-char-count');
+  const feedback = document.getElementById('form-feedback');
+
+  const fieldNames = ['name', 'email', 'subject', 'message'];
+
+  const showErrors = (errors) => {
+    fieldNames.forEach((field) => {
+      const inputEl = document.getElementById(`contact-${field}`);
+      const errorEl = document.getElementById(`error-${field}`);
+      const msg = errors[field] || '';
+      errorEl.textContent = msg;
+      inputEl.classList.toggle('invalid', Boolean(msg));
+    });
+  };
+
+  messageInput.addEventListener('input', () => {
+    charCount.textContent = `${messageInput.value.length} / 500`;
+  });
+
+  form.addEventListener('input', (event) => {
+    const targetName = event.target.name;
+    if (!fieldNames.includes(targetName)) return;
+    const formData = Object.fromEntries(new FormData(form).entries());
+    const result = validateContactForm(formData);
+    const errorEl = document.getElementById(`error-${targetName}`);
+    const msg = result.errors[targetName] || '';
+    errorEl.textContent = msg;
+    event.target.classList.toggle('invalid', Boolean(msg));
+  });
+
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const formData = Object.fromEntries(new FormData(form).entries());
+    const result = validateContactForm(formData);
+
+    showErrors(result.errors);
+    feedback.classList.remove('hidden', 'success', 'error');
+
+    if (!result.valid) {
+      feedback.classList.add('error');
+      feedback.textContent = 'Please fix the highlighted fields before sending your message.';
+      return;
+    }
+
+    feedback.classList.add('success');
+    feedback.textContent = `Thanks, ${result.sanitized.name}! Your inquiry ("${result.sanitized.subject}") has been validated and queued.`;
+    form.reset();
+    charCount.textContent = '0 / 500';
+  });
+}
+
+function setupActiveNavAndFooter() {
+  document.getElementById('footer-year').textContent = String(new Date().getFullYear());
+  document.getElementById('back-to-top').addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  const sections = document.querySelectorAll('main section[id]');
+  const observer = new IntersectionObserver(
+    (entries) => {
+      entries.forEach((entry) => {
+        if (!entry.isIntersecting) return;
+        document.querySelectorAll('.nav-links a').forEach((link) => {
+          link.classList.toggle('active', link.getAttribute('href') === `#${entry.id}`);
+        });
+      });
+    },
+    { rootMargin: '-40% 0px -50% 0px' }
+  );
+  sections.forEach((section) => observer.observe(section));
+}
+
+function init() {
+  applyTheme(state.theme);
+  renderNavbar(document.getElementById('site-header'), {
+    theme: state.theme,
+    onToggleTheme: toggleTheme,
+  });
+  renderProfile();
+  renderSkillsSection();
+  renderProjectsSection();
+  renderTimelineSection();
+  setupContactSection();
+  setupActiveNavAndFooter();
+}
+
+init();

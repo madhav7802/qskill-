@@ -1,0 +1,10 @@
+{
+  "name": "qskill-task-1-portfolio",
+  "version": "1.0.0",
+  "description": "QSkill Internship Slab 1 Task 1 - Responsive Personal Portfolio Website",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/portfolio.test.js"
+  }
+}

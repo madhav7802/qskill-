@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseChat — Real-Time Chat &amp; Collaboration</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Auth Gate -->
+  <main id="auth-screen" class="auth-screen">
+    <section class="auth-card">
+      <div class="brand-lg">Pulse<span>Chat</span></div>
+      <p class="muted">Real-time team collaboration and direct messaging.</p>
+
+      <div class="auth-tabs">
+        <button type="button" class="tab-btn active" data-mode="login">Sign In</button>
+        <button type="button" class="tab-btn" data-mode="register">Create Account</button>
+      </div>
+
+      <form id="auth-form" class="stack-form" novalidate>
+        <div id="register-fields" class="stack-form hidden">
+          <input id="reg-username" placeholder="Username (e.g. alex_dev)" />
+          <input id="reg-display" placeholder="Display Name (e.g. Alex Verma)" />
+          <input id="reg-bio" placeholder="Short bio / role (optional)" />
+        </div>
+        <input id="auth-email" type="email" placeholder="Email address" required />
+        <input id="auth-password" type="password" placeholder="Password (min 6 chars)" required />
+        <button type="submit" class="btn btn-primary" id="auth-submit-btn">Sign In</button>
+        <div id="auth-error" class="error-banner hidden" role="alert"></div>
+      </form>
+
+      <div class="demo-section">
+        <small class="muted">Quick Demo Login (open 2 browser tabs to chat live):</small>
+        <div class="demo-row">
+          <button type="button" class="btn btn-outline btn-sm demo-login-btn" data-email="aarav@pulsechat.dev">Aarav</button>
+          <button type="button" class="btn btn-outline btn-sm demo-login-btn" data-email="priya@pulsechat.dev">Priya</button>
+          <button type="button" class="btn btn-outline btn-sm demo-login-btn" data-email="kabir@pulsechat.dev">Kabir</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Chat Workspace -->
+  <div id="chat-app" class="chat-shell hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-head">
+        <div>
+          <div class="brand">Pulse<span>Chat</span></div>
+          <small class="muted" id="current-user-label"></small>
+        </div>
+        <button type="button" id="logout-btn" class="btn btn-outline btn-sm">Logout</button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-row">
+          <strong>Find People</strong>
+          <button type="button" id="open-group-modal" class="btn btn-primary btn-sm">+ Channel</button>
+        </div>
+        <input type="search" id="user-search-input" placeholder="Search users by name or @username..." />
+        <div id="users-results" class="users-results"></div>
+      </div>
+
+      <div class="sidebar-section flex-fill">
+        <strong>Conversations</strong>
+        <div id="conversations-list" class="conversations-list"></div>
+      </div>
+    </aside>
+
+    <section class="chat-pane" id="chat-pane">
+      <header class="chat-head">
+        <div class="chat-head-left">
+          <button type="button" id="mobile-back-btn" class="btn btn-outline btn-sm mobile-only">&larr; Chats</button>
+          <div>
+            <h2 id="active-chat-title">Select a conversation</h2>
+            <small id="active-chat-meta" class="muted"></small>
+          </div>
+        </div>
+        <span id="ws-status" class="status-pill offline">Connecting...</span>
+      </header>
+
+      <div id="messages-list" class="messages-list">
+        <p class="empty-msg">Choose a channel or user from the sidebar to start chatting.</p>
+      </div>
+
+      <div id="typing-indicator" class="typing-indicator hidden"></div>
+
+      <form id="message-form" class="composer hidden" novalidate>
+        <input id="message-input" placeholder="Write a message..." maxlength="2000" autocomplete="off" />
+        <button type="submit" class="btn btn-primary">Send</button>
+      </form>
+    </section>
+  </div>
+
+  <!-- Create Channel Modal -->
+  <div id="group-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="group-modal-title">
+    <div class="modal-card">
+      <div class="section-row">
+        <h3 id="group-modal-title">New Collaboration Channel</h3>
+        <button type="button" id="close-group-modal" class="btn btn-outline btn-sm">&times;</button>
+      </div>
+      <form id="group-form" class="stack-form">
+        <input id="group-name" placeholder="Channel name (e.g. Sprint Planning)" required />
+        <div id="group-members-checklist" class="checklist"></div>
+        <button type="submit" class="btn btn-primary">Create Channel</button>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
