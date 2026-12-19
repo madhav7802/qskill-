@@ -2,6 +2,7 @@ node_modules/
 *.sqlite
 *.sqlite-journal
 *.sqlite-wal
-data/
+task-2-ecommerce/data/
+task-3-realtime-chat/data/
 .DS_Store
 Thumbs.db
