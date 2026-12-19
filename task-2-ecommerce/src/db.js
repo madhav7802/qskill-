@@ -27,7 +27,7 @@ export function createDatabase(dbPath) {
       category TEXT NOT NULL,
       price REAL NOT NULL CHECK (price >= 0),
       stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
-      image_emoji TEXT NOT NULL DEFAULT '📦',
+      icon_key TEXT NOT NULL DEFAULT 'box',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -77,17 +77,17 @@ function seedInitialData(db) {
   const productCount = db.prepare('SELECT COUNT(*) AS count FROM products').get().count;
   if (productCount === 0) {
     const insertProduct = db.prepare(
-      'INSERT INTO products (name, description, category, price, stock, image_emoji) VALUES (?, ?, ?, ?, ?, ?)'
+      'INSERT INTO products (name, description, category, price, stock, icon_key) VALUES (?, ?, ?, ?, ?, ?)'
     );
     const seedProducts = [
-      ['Mechanical Keyboard Pro', 'Hot-swappable tactile wireless mechanical keyboard with aluminum chassis and RGB backlight.', 'Electronics', 119.99, 25, '⌨️'],
-      ['Noise-Canceling Headphones', 'Over-ear ANC wireless headphones with 35-hour battery life and spatial audio support.', 'Electronics', 179.50, 18, '🎧'],
-      ['Ergonomic Desk Lamp', 'Stepless dimming LED monitor & desk lamp with adjustable color temperature.', 'Home Office', 49.00, 40, '💡'],
-      ['Minimalist Backpack', 'Water-resistant 22L commuter backpack with padded 16-inch laptop compartment.', 'Accessories', 74.95, 30, '🎒'],
-      ['Stainless Insulated Flask', 'Double-wall vacuum insulated 750ml bottle keeping drinks cold for 24h.', 'Lifestyle', 28.00, 60, '🧴'],
-      ['USB-C 8-in-1 Hub', '4K HDMI, 100W PD pass-through, Gigabit Ethernet, and SD card reader.', 'Electronics', 59.99, 32, '🔌'],
-      ['Standing Desk Mat', 'High-density anti-fatigue comfort mat designed for standing workstations.', 'Home Office', 42.50, 22, '🧘'],
-      ['Leather Cable Organizer', 'Compact magnetic pouch for keeping chargers, adapters, and SSDs tidy.', 'Accessories', 24.99, 45, '🧳'],
+      ['Mechanical Keyboard Pro', 'Hot-swappable tactile wireless mechanical keyboard with aluminum chassis and per-key backlighting.', 'Electronics', 119.99, 25, 'keyboard'],
+      ['Noise-Canceling Headphones', 'Over-ear ANC wireless headphones with 35-hour battery life and spatial audio tuning.', 'Electronics', 179.50, 18, 'headphones'],
+      ['Ergonomic Desk Lamp', 'Stepless dimming LED monitor and desk lamp with adjustable color temperature.', 'Home Office', 49.00, 40, 'lamp'],
+      ['Minimalist Commuter Pack', 'Water-resistant 22L commuter backpack with padded 16-inch laptop sleeve.', 'Accessories', 74.95, 30, 'backpack'],
+      ['Stainless Insulated Flask', 'Double-wall vacuum insulated 750ml bottle keeping drinks cold for 24 hours.', 'Lifestyle', 28.00, 60, 'bottle'],
+      ['USB-C 8-in-1 Hub', '4K HDMI, 100W PD pass-through, Gigabit Ethernet, and dual SD card reader.', 'Electronics', 59.99, 32, 'hub'],
+      ['Standing Desk Mat', 'High-density anti-fatigue comfort mat engineered for standing workstations.', 'Home Office', 42.50, 4, 'mat'],
+      ['Leather Cable Organizer', 'Compact magnetic pouch for keeping chargers, adapters, and portable SSDs tidy.', 'Accessories', 24.99, 45, 'pouch'],
     ];
     for (const p of seedProducts) {
       insertProduct.run(...p);

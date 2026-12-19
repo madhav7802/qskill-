@@ -1,7 +1,5 @@
 import crypto from 'node:crypto';
 
-const DEFAULT_SECRET = process.env.JWT_SECRET || 'qskill-ecommerce-dev-secret-change-in-prod';
-
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -17,24 +15,19 @@ export function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
-function base64UrlEncode(data) {
-  return Buffer.from(data).toString('base64url');
-}
-
-function base64UrlDecode(str) {
-  return Buffer.from(str, 'base64url').toString('utf8');
-}
-
-export function signToken(payload, secret = DEFAULT_SECRET, ttlSeconds = 60 * 60 * 24 * 7) {
-  const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+export function signToken(payload, secret, ttlSeconds = 60 * 60 * 24 * 7) {
+  if (!secret || secret.length < 32) {
+    throw new Error('JWT signing secret must be at least 32 characters.');
+  }
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
-  const body = base64UrlEncode(JSON.stringify({ ...payload, iat: now, exp: now + ttlSeconds }));
+  const body = Buffer.from(JSON.stringify({ ...payload, iat: now, exp: now + ttlSeconds })).toString('base64url');
   const signature = crypto.createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
   return `${header}.${body}.${signature}`;
 }
 
-export function verifyToken(token, secret = DEFAULT_SECRET) {
-  if (!token || typeof token !== 'string') return null;
+export function verifyToken(token, secret) {
+  if (!token || typeof token !== 'string' || !secret) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;
@@ -45,7 +38,7 @@ export function verifyToken(token, secret = DEFAULT_SECRET) {
     return null;
   }
   try {
-    const parsed = JSON.parse(base64UrlDecode(body));
+    const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     if (parsed.exp && parsed.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }

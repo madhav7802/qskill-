@@ -6,6 +6,19 @@ const state = {
   cart: { items: [], subtotal: 0, count: 0 },
   view: 'store',
   authMode: 'login',
+  searchDebounce: null,
+};
+
+const ICON_PATHS = {
+  keyboard: '<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>',
+  headphones: '<path d="M3 18v-6a9 9 0 0 1 18 0v6"/><path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>',
+  lamp: '<path d="M8 2h8l4 8H4l4-8z"/><path d="M12 10v10M8 20h8"/>',
+  backpack: '<path d="M4 10a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V10z"/><path d="M9 6V4a3 3 0 0 1 6 0v2M8 14h8"/>',
+  bottle: '<path d="M10 2h4v3l2 3v12a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2V8l2-3V2z"/><path d="M8 12h8"/>',
+  hub: '<rect x="3" y="8" width="18" height="8" rx="2"/><path d="M7 12h2M11 12h2M15 12h2"/>',
+  mat: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 9h10M7 15h10"/>',
+  pouch: '<rect x="4" y="6" width="16" height="13" rx="2"/><path d="M8 6V4h8v2M9 12h6"/>',
+  box: '<path d="M21 8l-9-5-9 5v8l9 5 9-5V8z"/><path d="M3 8l9 5 9-5M12 13v9"/>',
 };
 
 const esc = (v) =>
@@ -15,6 +28,11 @@ const esc = (v) =>
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+
+function productSvg(iconKey) {
+  const pathMarkup = ICON_PATHS[iconKey] || ICON_PATHS.box;
+  return `<svg class="product-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${pathMarkup}</svg>`;
+}
 
 let toastTimer;
 function showToast(message, type = 'success') {
@@ -93,7 +111,28 @@ async function loadProducts() {
     state.categories.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
   select.value = state.categories.includes(current) ? current : 'All';
 
+  renderCategoryPills(select.value);
   renderProducts();
+}
+
+function renderCategoryPills(activeCategory) {
+  const container = document.getElementById('category-pills');
+  const cats = ['All', ...state.categories];
+  container.innerHTML = cats
+    .map(
+      (c) => `
+      <button type="button" class="cat-pill ${c === activeCategory ? 'active' : ''}" data-cat="${esc(c)}">
+        ${esc(c)}
+      </button>
+    `
+    )
+    .join('');
+}
+
+function stockBadge(stock) {
+  if (stock <= 0) return '<span class="stock-badge out">Out of stock</span>';
+  if (stock <= 5) return `<span class="stock-badge low">Low stock (${stock} left)</span>`;
+  return `<span class="stock-badge">${stock} in stock</span>`;
 }
 
 function renderProducts() {
@@ -105,16 +144,18 @@ function renderProducts() {
     .map(
       (p) => `
       <article class="product-card">
-        <div class="product-emoji">${esc(p.image_emoji)}</div>
+        <div class="product-art qv-trigger" data-id="${p.id}" role="button" tabindex="0" aria-label="Quick view ${esc(p.name)}">
+          ${productSvg(p.icon_key)}
+        </div>
         <div class="product-head">
-          <h3>${esc(p.name)}</h3>
+          <button type="button" class="product-title-btn qv-trigger" data-id="${p.id}">${esc(p.name)}</button>
           <span class="pill">${esc(p.category)}</span>
         </div>
         <p class="muted">${esc(p.description)}</p>
         <div class="product-foot">
           <div>
             <div class="price">$${Number(p.price).toFixed(2)}</div>
-            <small class="muted">${p.stock > 0 ? `${p.stock} in stock` : 'Out of stock'}</small>
+            ${stockBadge(p.stock)}
           </div>
           <button type="button" class="btn btn-primary btn-sm add-cart-btn" data-id="${p.id}" ${p.stock <= 0 ? 'disabled' : ''}>
             ${p.stock > 0 ? 'Add to Cart' : 'Sold Out'}
@@ -124,6 +165,48 @@ function renderProducts() {
     `
     )
     .join('');
+}
+
+function openQuickView(productId) {
+  const p = state.products.find((item) => item.id === productId);
+  if (!p) return;
+  const modal = document.getElementById('product-modal');
+  modal.innerHTML = `
+    <div class="modal-card">
+      <div class="drawer-head">
+        <span class="pill">${esc(p.category)}</span>
+        <button type="button" id="qv-close-btn" class="btn btn-ghost" aria-label="Close quick view">&times;</button>
+      </div>
+      <div class="product-art">${productSvg(p.icon_key)}</div>
+      <h2 id="qv-title">${esc(p.name)}</h2>
+      <p class="muted">${esc(p.description)}</p>
+      <div class="product-foot">
+        <span class="price">$${Number(p.price).toFixed(2)}</span>
+        ${stockBadge(p.stock)}
+      </div>
+      <div class="field-row">
+        <input type="number" id="qv-qty" value="1" min="1" max="${Math.max(1, p.stock)}" aria-label="Quantity" ${p.stock <= 0 ? 'disabled' : ''} />
+        <button type="button" id="qv-add-btn" class="btn btn-primary" data-id="${p.id}" ${p.stock <= 0 ? 'disabled' : ''}>
+          ${p.stock > 0 ? 'Add to Cart' : 'Out of Stock'}
+        </button>
+      </div>
+    </div>
+  `;
+  modal.classList.remove('hidden');
+}
+
+async function addToCart(productId, quantity = 1) {
+  if (!state.user) {
+    openAuthModal('login');
+    showToast('Sign in to add items to your cart.', 'error');
+    return;
+  }
+  state.cart = await api('/api/cart', {
+    method: 'POST',
+    body: JSON.stringify({ product_id: productId, quantity }),
+  });
+  renderCart();
+  showToast('Added item to cart.');
 }
 
 async function loadCart() {
@@ -160,15 +243,15 @@ function renderCart() {
       (item) => `
       <div class="cart-row">
         <div class="cart-row-top">
-          <strong>${esc(item.image_emoji)} ${esc(item.name)}</strong>
+          <strong>${esc(item.name)}</strong>
           <button type="button" class="btn btn-ghost btn-sm remove-cart-btn" data-id="${item.product_id}">Remove</button>
         </div>
         <div class="cart-qty">
           <span class="muted">$${Number(item.price).toFixed(2)} each</span>
-          <div style="display:flex;align-items:center;gap:0.4rem;">
-            <button type="button" class="btn btn-outline btn-sm qty-btn" data-id="${item.product_id}" data-qty="${item.quantity - 1}">-</button>
+          <div class="qty-controls">
+            <button type="button" class="btn btn-outline btn-sm qty-btn" data-id="${item.product_id}" data-qty="${item.quantity - 1}" aria-label="Decrease quantity">-</button>
             <span>${item.quantity}</span>
-            <button type="button" class="btn btn-outline btn-sm qty-btn" data-id="${item.product_id}" data-qty="${item.quantity + 1}">+</button>
+            <button type="button" class="btn btn-outline btn-sm qty-btn" data-id="${item.product_id}" data-qty="${item.quantity + 1}" aria-label="Increase quantity">+</button>
           </div>
         </div>
       </div>
@@ -198,7 +281,7 @@ async function loadOrders() {
           <strong>$${Number(o.total_amount).toFixed(2)}</strong>
         </div>
         <div class="muted">Ship to: ${esc(o.shipping_name)}, ${esc(o.shipping_address)}, ${esc(o.shipping_city)}</div>
-        <ul style="padding-left:1.2rem;font-size:0.9rem;">
+        <ul class="order-items-list">
           ${o.items.map((i) => `<li>${esc(i.product_name)} &times; ${i.quantity} ($${Number(i.unit_price).toFixed(2)})</li>`).join('')}
         </ul>
       </article>
@@ -209,7 +292,27 @@ async function loadOrders() {
 
 async function loadAdminDashboard() {
   if (state.user?.role !== 'admin') return;
-  const [{ products }, { orders }] = await Promise.all([api('/api/products'), api('/api/admin/orders')]);
+  const [{ products }, { orders, summary }] = await Promise.all([api('/api/products'), api('/api/admin/orders')]);
+
+  const kpiEl = document.getElementById('admin-kpis');
+  kpiEl.innerHTML = `
+    <div class="kpi-card">
+      <div class="kpi-label">Net Revenue</div>
+      <div class="kpi-value">$${Number(summary.totalRevenue || 0).toFixed(2)}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Total Orders</div>
+      <div class="kpi-value">${summary.totalOrders}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Pending Orders</div>
+      <div class="kpi-value">${summary.pendingOrders}</div>
+    </div>
+    <div class="kpi-card">
+      <div class="kpi-label">Low Stock SKUs</div>
+      <div class="kpi-value">${summary.lowStockCount}</div>
+    </div>
+  `;
 
   const prodList = document.getElementById('admin-products-list');
   prodList.innerHTML = products
@@ -217,10 +320,10 @@ async function loadAdminDashboard() {
       (p) => `
       <div class="admin-row">
         <div>
-          <strong>${esc(p.image_emoji)} ${esc(p.name)}</strong>
+          <strong>${esc(p.name)}</strong>
           <div class="muted">${esc(p.category)} · $${Number(p.price).toFixed(2)} · Stock: ${p.stock}</div>
         </div>
-        <div style="display:flex;gap:0.4rem;">
+        <div class="inline-actions">
           <button type="button" class="btn btn-outline btn-sm admin-edit-prod" data-id="${p.id}">Edit</button>
           <button type="button" class="btn btn-danger btn-sm admin-del-prod" data-id="${p.id}">Delete</button>
         </div>
@@ -242,7 +345,7 @@ async function loadAdminDashboard() {
           </div>
           <div class="order-head">
             <span class="muted">${esc(o.shipping_address)}, ${esc(o.shipping_city)}</span>
-            <select class="admin-order-status" data-id="${o.id}" style="width:auto;">
+            <select class="admin-order-status select-auto" data-id="${o.id}" aria-label="Order status">
               ${statuses.map((s) => `<option value="${s}" ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}
             </select>
           </div>
@@ -285,10 +388,24 @@ function bindEvents() {
     btn.addEventListener('click', () => switchView(btn.dataset.view));
   });
 
-  ['search-input', 'category-select', 'min-price', 'max-price', 'sort-select'].forEach((id) => {
-    document.getElementById(id).addEventListener('input', () => {
+  document.getElementById('search-input').addEventListener('input', () => {
+    clearTimeout(state.searchDebounce);
+    state.searchDebounce = setTimeout(() => {
+      loadProducts().catch((e) => showToast(e.message, 'error'));
+    }, 180);
+  });
+
+  ['category-select', 'min-price', 'max-price', 'sort-select'].forEach((id) => {
+    document.getElementById(id).addEventListener('change', () => {
       loadProducts().catch((e) => showToast(e.message, 'error'));
     });
+  });
+
+  document.getElementById('category-pills').addEventListener('click', (e) => {
+    const pill = e.target.closest('.cat-pill');
+    if (!pill) return;
+    document.getElementById('category-select').value = pill.dataset.cat;
+    loadProducts().catch((err) => showToast(err.message, 'error'));
   });
 
   document.getElementById('clear-filters-btn').addEventListener('click', () => {
@@ -301,22 +418,46 @@ function bindEvents() {
   });
 
   document.getElementById('products-grid').addEventListener('click', async (e) => {
-    const btn = e.target.closest('.add-cart-btn');
-    if (!btn) return;
-    if (!state.user) {
-      openAuthModal('login');
-      showToast('Sign in to add items to your cart.', 'error');
+    const addBtn = e.target.closest('.add-cart-btn');
+    if (addBtn) {
+      try {
+        await addToCart(Number(addBtn.dataset.id), 1);
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
       return;
     }
-    try {
-      state.cart = await api('/api/cart', {
-        method: 'POST',
-        body: JSON.stringify({ product_id: Number(btn.dataset.id), quantity: 1 }),
-      });
-      renderCart();
-      showToast('Added item to cart.');
-    } catch (err) {
-      showToast(err.message, 'error');
+    const qv = e.target.closest('.qv-trigger');
+    if (qv) openQuickView(Number(qv.dataset.id));
+  });
+
+  document.getElementById('products-grid').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      const qv = e.target.closest('.product-art.qv-trigger');
+      if (qv) {
+        e.preventDefault();
+        openQuickView(Number(qv.dataset.id));
+      }
+    }
+  });
+
+  const qvModal = document.getElementById('product-modal');
+  qvModal.addEventListener('click', async (e) => {
+    if (e.target === qvModal || e.target.closest('#qv-close-btn')) {
+      qvModal.classList.add('hidden');
+      qvModal.innerHTML = '';
+      return;
+    }
+    const addBtn = e.target.closest('#qv-add-btn');
+    if (addBtn) {
+      const qty = Math.max(1, Number(document.getElementById('qv-qty').value) || 1);
+      try {
+        await addToCart(Number(addBtn.dataset.id), qty);
+        qvModal.classList.add('hidden');
+        qvModal.innerHTML = '';
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
     }
   });
 
@@ -352,19 +493,30 @@ function bindEvents() {
       openAuthModal('login');
       return;
     }
+
+    const shipName = document.getElementById('ship-name').value.trim();
+    const shipAddress = document.getElementById('ship-address').value.trim();
+    const shipCity = document.getElementById('ship-city').value.trim();
+
+    document.getElementById('err-ship-name').textContent = shipName.length < 2 ? 'Recipient name is required.' : '';
+    document.getElementById('err-ship-address').textContent =
+      shipAddress.length < 5 ? 'Street address must be at least 5 chars.' : '';
+    document.getElementById('err-ship-city').textContent = shipCity.length < 2 ? 'City & postal code is required.' : '';
+    if (shipName.length < 2 || shipAddress.length < 5 || shipCity.length < 2) return;
+
     try {
       const { order } = await api('/api/orders', {
         method: 'POST',
         body: JSON.stringify({
-          shipping_name: document.getElementById('ship-name').value,
-          shipping_address: document.getElementById('ship-address').value,
-          shipping_city: document.getElementById('ship-city').value,
+          shipping_name: shipName,
+          shipping_address: shipAddress,
+          shipping_city: shipCity,
         }),
       });
       e.target.reset();
       document.getElementById('cart-drawer').classList.add('hidden');
       await Promise.all([loadCart(), loadProducts()]);
-      showToast(`Order #${order.id} placed successfully!`);
+      showToast(`Order #${order.id} placed successfully.`);
       switchView('orders');
     } catch (err) {
       showToast(err.message, 'error');
@@ -402,17 +554,16 @@ function bindEvents() {
       setAuth(data.token, data.user);
       closeAuthModal();
       await loadCart();
-      showToast(`Welcome, ${data.user.name}!`);
+      showToast(`Welcome, ${data.user.name}.`);
     } catch (err) {
       showToast(err.message, 'error');
     }
   });
 
-  // Admin product form
   const resetProdForm = () => {
     document.getElementById('admin-product-form').reset();
     document.getElementById('prod-id').value = '';
-    document.getElementById('prod-emoji').value = '📦';
+    document.getElementById('prod-icon').value = 'box';
     document.getElementById('product-form-title').textContent = 'Add New Product';
     document.getElementById('prod-cancel-edit').classList.add('hidden');
   };
@@ -425,7 +576,7 @@ function bindEvents() {
     const payload = {
       name: document.getElementById('prod-name').value,
       category: document.getElementById('prod-category').value,
-      image_emoji: document.getElementById('prod-emoji').value,
+      icon_key: document.getElementById('prod-icon').value,
       price: Number(document.getElementById('prod-price').value),
       stock: Number(document.getElementById('prod-stock').value),
       description: document.getElementById('prod-desc').value,
@@ -454,7 +605,7 @@ function bindEvents() {
       document.getElementById('prod-id').value = p.id;
       document.getElementById('prod-name').value = p.name;
       document.getElementById('prod-category').value = p.category;
-      document.getElementById('prod-emoji').value = p.image_emoji;
+      document.getElementById('prod-icon').value = p.icon_key || 'box';
       document.getElementById('prod-price').value = p.price;
       document.getElementById('prod-stock').value = p.stock;
       document.getElementById('prod-desc').value = p.description;
@@ -479,6 +630,7 @@ function bindEvents() {
         method: 'PATCH',
         body: JSON.stringify({ status: select.value }),
       });
+      await loadAdminDashboard();
       showToast(`Order #${select.dataset.id} marked ${select.value}.`);
     } catch (err) {
       showToast(err.message, 'error');

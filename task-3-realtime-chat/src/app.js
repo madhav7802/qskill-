@@ -1,8 +1,10 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, signToken, verifyPassword, verifyToken } from './auth.js';
+import { createRateLimiter, SECURITY_HEADERS } from './security.js';
 import { attachWebSocketServer, sendWsJson } from './ws.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,15 +21,21 @@ const MIME_TYPES = {
 };
 
 class HttpError extends Error {
-  constructor(status, message, details = null) {
+  constructor(status, message, details = null, headers = null) {
     super(message);
     this.status = status;
     this.details = details;
+    this.headers = headers;
   }
 }
 
-function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+function sendJson(res, status, data, extraHeaders = {}) {
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Cache-Control': 'no-store',
+    'Content-Type': 'application/json; charset=utf-8',
+    ...extraHeaders,
+  });
   res.end(JSON.stringify(data));
 }
 
@@ -36,42 +44,111 @@ async function readJsonBody(req) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 1024 * 1024) throw new HttpError(413, 'Request body too large.');
+    if (total > 256 * 1024) throw new HttpError(413, 'Request body too large.');
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
   try {
-    return JSON.parse(raw);
-  } catch {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new HttpError(400, 'JSON payload must be an object.');
+    }
+    return parsed;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
     throw new HttpError(400, 'Invalid JSON payload.');
   }
 }
 
-function serveStatic(res, pathname) {
-  const rel = pathname === '/' ? '/index.html' : pathname;
-  const normalized = path.normalize(rel).replace(/^(\.\.[/\\])+/, '');
-  const filePath = path.join(PUBLIC_DIR, normalized);
-  if (!filePath.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403);
+function serveStatic(req, res, pathname) {
+  const method = req.method || 'GET';
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.writeHead(405, { ...SECURITY_HEADERS, Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Method Not Allowed');
+    return;
+  }
+
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+
+  if (decoded.includes('\0')) {
+    res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+
+  const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  if (rel.split('/').some((part) => part.startsWith('.') || part === '..')) {
+    res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+    return;
+  }
+
+  const filePath = path.resolve(PUBLIC_DIR, rel);
+  if (!filePath.startsWith(PUBLIC_DIR + path.sep)) {
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
     res.end('Forbidden');
     return;
   }
-  fs.readFile(filePath, (err, content) => {
-    if (err) {
-      res.writeHead(err.code === 'ENOENT' ? 404 : 500, { 'Content-Type': 'text/plain' });
-      res.end(err.code === 'ENOENT' ? 'Not Found' : 'Internal Server Error');
+
+  fs.stat(filePath, (statErr, stats) => {
+    if (statErr || !stats.isFile()) {
+      res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
       return;
     }
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-    res.end(content);
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    });
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
+    fs.createReadStream(filePath).pipe(res);
   });
 }
 
-export function createChatApp(db) {
+export function createChatApp(db, options = {}) {
+  const jwtSecret = options.jwtSecret || crypto.randomBytes(32).toString('hex');
+  const authLimiter = createRateLimiter({
+    windowMs: options.authWindowMs ?? 60_000,
+    max: options.authRateLimitMax ?? 25,
+  });
+
   // userId -> Set<Socket>
   const onlineSockets = new Map();
+  // single-use opaque WS ticket -> { userId, expiresAt }
+  const wsTickets = new Map();
+
+  function issueWsTicket(userId) {
+    const now = Date.now();
+    for (const [k, v] of wsTickets.entries()) {
+      if (v.expiresAt <= now) wsTickets.delete(k);
+    }
+    const ticket = crypto.randomBytes(24).toString('hex');
+    wsTickets.set(ticket, { userId, expiresAt: now + 30_000 });
+    return ticket;
+  }
+
+  function consumeWsTicket(ticket) {
+    if (!ticket) return null;
+    const entry = wsTickets.get(ticket);
+    wsTickets.delete(ticket);
+    if (!entry || entry.expiresAt <= Date.now()) return null;
+    return db
+      .prepare('SELECT id, username, display_name, email, bio, created_at FROM users WHERE id = ?')
+      .get(entry.userId);
+  }
 
   function isUserOnline(userId) {
     const set = onlineSockets.get(userId);
@@ -83,9 +160,7 @@ export function createChatApp(db) {
       const sockets = onlineSockets.get(uid);
       if (!sockets) continue;
       for (const sock of sockets) {
-        if (sock !== excludeSocket) {
-          sendWsJson(sock, payload);
-        }
+        if (sock !== excludeSocket) sendWsJson(sock, payload);
       }
     }
   }
@@ -98,19 +173,15 @@ export function createChatApp(db) {
     }
   }
 
-  function getUserByToken(token) {
-    const parsed = verifyToken(token);
-    if (!parsed?.userId) return null;
-    return db
-      .prepare('SELECT id, username, display_name, email, bio, created_at FROM users WHERE id = ?')
-      .get(parsed.userId);
-  }
-
   function getAuthenticatedUser(req) {
     const header = req.headers.authorization || '';
     if (!header.startsWith('Bearer ')) throw new HttpError(401, 'Authentication required.');
-    const user = getUserByToken(header.slice(7).trim());
-    if (!user) throw new HttpError(401, 'Invalid or expired token.');
+    const parsed = verifyToken(header.slice(7).trim(), jwtSecret);
+    if (!parsed?.userId) throw new HttpError(401, 'Invalid or expired token.');
+    const user = db
+      .prepare('SELECT id, username, display_name, email, bio, created_at FROM users WHERE id = ?')
+      .get(parsed.userId);
+    if (!user) throw new HttpError(401, 'User account not found.');
     return user;
   }
 
@@ -154,9 +225,7 @@ export function createChatApp(db) {
     const selfMember = members.find((m) => m.id === currentUserId);
     const lastReadId = selfMember?.last_read_message_id || 0;
     const unreadCount = db
-      .prepare(
-        'SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ? AND id > ? AND sender_id != ?'
-      )
+      .prepare('SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ? AND id > ? AND sender_id != ?')
       .get(conv.id, lastReadId, currentUserId).count;
 
     const otherMember = !conv.is_group ? members.find((m) => m.id !== currentUserId) : null;
@@ -221,30 +290,51 @@ export function createChatApp(db) {
   }
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url || '/', 'http://localhost');
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      sendJson(res, 400, { error: 'Malformed request URL.' });
+      return;
+    }
+
     const pathname = url.pathname;
     const method = req.method || 'GET';
 
     if (!pathname.startsWith('/api/')) {
-      serveStatic(res, pathname);
+      serveStatic(req, res, pathname);
       return;
     }
 
     try {
-      // Auth
+      if (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register')) {
+        const ip = req.socket?.remoteAddress || 'unknown';
+        const limit = authLimiter(`${pathname}:${ip}`);
+        if (!limit.allowed) {
+          throw new HttpError(
+            429,
+            'Too many authentication attempts. Please try again shortly.',
+            null,
+            { 'Retry-After': String(limit.retryAfterSeconds) }
+          );
+        }
+      }
+
       if (method === 'POST' && pathname === '/api/auth/register') {
         const body = await readJsonBody(req);
         const username = String(body.username ?? '').trim().toLowerCase();
         const display_name = String(body.display_name ?? '').trim();
         const email = String(body.email ?? '').trim().toLowerCase();
         const password = String(body.password ?? '');
-        const bio = String(body.bio ?? '').trim();
+        const bio = String(body.bio ?? '').trim().slice(0, 140);
 
         const errors = {};
         if (!USERNAME_RE.test(username)) errors.username = 'Username must be 3-24 alphanumeric/underscore characters.';
-        if (display_name.length < 2) errors.display_name = 'Display name must be at least 2 characters.';
+        if (display_name.length < 2 || display_name.length > 60) errors.display_name = 'Display name must be 2–60 characters.';
         if (!EMAIL_RE.test(email)) errors.email = 'Valid email is required.';
-        if (password.length < 6) errors.password = 'Password must be at least 6 characters.';
+        if (password.length < 8 || !/[A-Za-z]/.test(password) || !/\d/.test(password)) {
+          errors.password = 'Password must be at least 8 characters with letters and numbers.';
+        }
         if (Object.keys(errors).length) throw new HttpError(400, 'Validation failed.', errors);
 
         const existing = db.prepare('SELECT id FROM users WHERE email = ? OR username = ?').get(email, username);
@@ -254,7 +344,6 @@ export function createChatApp(db) {
           .prepare('INSERT INTO users (username, display_name, email, password_hash, bio) VALUES (?, ?, ?, ?, ?)')
           .run(username, display_name, email, hashPassword(password), bio);
 
-        // Auto-join Engineering Lobby if it exists
         const lobby = db.prepare('SELECT id FROM conversations WHERE is_group = 1 ORDER BY id ASC LIMIT 1').get();
         if (lobby) {
           db.prepare('INSERT OR IGNORE INTO conversation_members (conversation_id, user_id) VALUES (?, ?)').run(
@@ -266,7 +355,7 @@ export function createChatApp(db) {
         const user = db
           .prepare('SELECT id, username, display_name, email, bio, created_at FROM users WHERE id = ?')
           .get(result.lastInsertRowid);
-        const token = signToken({ userId: user.id });
+        const token = signToken({ userId: user.id }, jwtSecret);
         sendJson(res, 201, { user, token });
         return;
       }
@@ -292,7 +381,7 @@ export function createChatApp(db) {
           bio: row.bio,
           created_at: row.created_at,
         };
-        const token = signToken({ userId: user.id });
+        const token = signToken({ userId: user.id }, jwtSecret);
         sendJson(res, 200, { user, token });
         return;
       }
@@ -303,7 +392,13 @@ export function createChatApp(db) {
         return;
       }
 
-      // User discovery
+      if (method === 'POST' && pathname === '/api/ws-ticket') {
+        const user = getAuthenticatedUser(req);
+        const ticket = issueWsTicket(user.id);
+        sendJson(res, 200, { ticket });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/users') {
         const currentUser = getAuthenticatedUser(req);
         const search = (url.searchParams.get('search') || '').trim().toLowerCase();
@@ -327,7 +422,6 @@ export function createChatApp(db) {
         return;
       }
 
-      // Conversations
       if (method === 'GET' && pathname === '/api/conversations') {
         const user = getAuthenticatedUser(req);
         const rows = db
@@ -387,7 +481,7 @@ export function createChatApp(db) {
         const body = await readJsonBody(req);
         const name = String(body.name ?? '').trim();
         const rawMembers = Array.isArray(body.member_ids) ? body.member_ids : [];
-        if (name.length < 2) throw new HttpError(400, 'Channel name must be at least 2 characters.');
+        if (name.length < 2 || name.length > 60) throw new HttpError(400, 'Channel name must be 2–60 characters.');
 
         const uniqueMembers = [...new Set([user.id, ...rawMembers.map(Number).filter((id) => Number.isInteger(id) && id > 0)])];
         const resConv = db.prepare('INSERT INTO conversations (name, is_group, created_by) VALUES (?, 1, ?)').run(name, user.id);
@@ -430,6 +524,25 @@ export function createChatApp(db) {
         }
       }
 
+      const delMsgMatch = pathname.match(/^\/api\/messages\/(\d+)$/);
+      if (method === 'DELETE' && delMsgMatch) {
+        const user = getAuthenticatedUser(req);
+        const messageId = Number(delMsgMatch[1]);
+        const message = db.prepare('SELECT * FROM messages WHERE id = ?').get(messageId);
+        if (!message) throw new HttpError(404, 'Message not found.');
+        if (message.sender_id !== user.id) throw new HttpError(403, 'You can only delete your own messages.');
+
+        db.prepare('DELETE FROM messages WHERE id = ?').run(messageId);
+        const memberIds = getConversationMemberIds(message.conversation_id);
+        broadcastToUsers(memberIds, {
+          type: 'message_deleted',
+          conversation_id: message.conversation_id,
+          message_id: messageId,
+        });
+        sendJson(res, 200, { deleted: true });
+        return;
+      }
+
       const readMatch = pathname.match(/^\/api\/conversations\/(\d+)\/read$/);
       if (method === 'POST' && readMatch) {
         const user = getAuthenticatedUser(req);
@@ -442,10 +555,12 @@ export function createChatApp(db) {
       throw new HttpError(404, `Route ${method} ${pathname} not found.`);
     } catch (err) {
       if (err instanceof HttpError) {
-        sendJson(res, err.status, {
-          error: err.message,
-          ...(err.details ? { details: err.details } : {}),
-        });
+        sendJson(
+          res,
+          err.status,
+          { error: err.message, ...(err.details ? { details: err.details } : {}) },
+          err.headers || {}
+        );
         return;
       }
       console.error('Unhandled chat API error:', err);
@@ -454,7 +569,7 @@ export function createChatApp(db) {
   });
 
   attachWebSocketServer(server, {
-    authenticate: (token) => getUserByToken(token),
+    authenticateTicket: (ticket) => consumeWsTicket(ticket),
     onConnect: (user, socket) => {
       if (!onlineSockets.has(user.id)) onlineSockets.set(user.id, new Set());
       const wasOffline = onlineSockets.get(user.id).size === 0;

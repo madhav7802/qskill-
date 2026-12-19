@@ -66,6 +66,26 @@ function renderFilterButtons(container, categories, activeCategory, onSelect) {
   });
 }
 
+function observeReveals() {
+  const els = document.querySelectorAll('.reveal');
+  if (!('IntersectionObserver' in window)) {
+    els.forEach((el) => el.classList.add('visible'));
+    return;
+  }
+  const revealObserver = new IntersectionObserver(
+    (entries, obs) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('visible');
+          obs.unobserve(entry.target);
+        }
+      });
+    },
+    { threshold: 0.08 }
+  );
+  els.forEach((el) => revealObserver.observe(el));
+}
+
 function renderSkillsSection() {
   const categories = ['All', ...new Set(portfolioData.skills.map((s) => s.category))];
   const filtersEl = document.getElementById('skill-filters');
@@ -81,6 +101,7 @@ function renderSkillsSection() {
         ? portfolioData.skills
         : portfolioData.skills.filter((s) => s.category === state.skillCategory);
     gridEl.innerHTML = visible.map(renderSkillCard).join('');
+    observeReveals();
   };
 
   update();
@@ -107,6 +128,7 @@ function renderProjectsSection() {
 
     gridEl.innerHTML = filtered.map(renderProjectCard).join('');
     emptyEl.classList.toggle('hidden', filtered.length > 0);
+    observeReveals();
   };
 
   searchInput.addEventListener('input', (event) => {
@@ -146,9 +168,38 @@ function renderTimelineSection() {
 }
 
 function setupContactSection() {
-  document.getElementById('contact-list').innerHTML = portfolioData.contact
-    .map((c) => `<li><strong>${escapeHtml(c.label)}</strong><span>${escapeHtml(c.value)}</span></li>`)
+  const contactList = document.getElementById('contact-list');
+  contactList.innerHTML = portfolioData.contact
+    .map(
+      (c) => `
+      <li class="contact-item">
+        <div>
+          <strong>${escapeHtml(c.label)}</strong>
+          <span>${escapeHtml(c.value)}</span>
+        </div>
+        ${
+          c.copyable
+            ? `<button type="button" class="btn btn-outline copy-btn" data-copy="${escapeHtml(c.value)}">Copy</button>`
+            : ''
+        }
+      </li>`
+    )
     .join('');
+
+  contactList.addEventListener('click', async (event) => {
+    const btn = event.target.closest('.copy-btn');
+    if (!btn || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(btn.dataset.copy);
+      const prev = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(() => {
+        btn.textContent = prev;
+      }, 1600);
+    } catch {
+      btn.textContent = 'Failed';
+    }
+  });
 
   const form = document.getElementById('contact-form');
   const messageInput = document.getElementById('contact-message');

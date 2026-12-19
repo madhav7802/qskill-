@@ -25,7 +25,7 @@
           <input id="reg-bio" placeholder="Short bio / role (optional)" />
         </div>
         <input id="auth-email" type="email" placeholder="Email address" required />
-        <input id="auth-password" type="password" placeholder="Password (min 6 chars)" required />
+        <input id="auth-password" type="password" placeholder="Password (min 8 chars, letters + numbers)" required />
         <button type="submit" class="btn btn-primary" id="auth-submit-btn">Sign In</button>
         <div id="auth-error" class="error-banner hidden" role="alert"></div>
       </form>
@@ -76,12 +76,18 @@
             <small id="active-chat-meta" class="muted"></small>
           </div>
         </div>
-        <span id="ws-status" class="status-pill offline">Connecting...</span>
+        <div class="chat-head-right">
+          <input type="search" id="msg-search-input" class="msg-search hidden" placeholder="Search messages..." aria-label="Search messages in chat" />
+          <span id="ws-status" class="status-pill offline">Connecting...</span>
+          <button type="button" id="ws-reconnect-btn" class="btn btn-outline btn-sm hidden">Reconnect</button>
+        </div>
       </header>
 
       <div id="messages-list" class="messages-list">
         <p class="empty-msg">Choose a channel or user from the sidebar to start chatting.</p>
       </div>
+
+      <button type="button" id="scroll-bottom-btn" class="scroll-bottom-btn hidden" aria-label="Jump to latest messages">&darr; Latest</button>
 
       <div id="typing-indicator" class="typing-indicator hidden"></div>
 

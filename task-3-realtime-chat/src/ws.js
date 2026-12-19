@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const MAX_FRAME_BYTES = 64 * 1024;
 
 export function encodeFrame(opcode, payloadBuf = Buffer.alloc(0)) {
   const len = payloadBuf.length;
@@ -29,7 +30,18 @@ export function sendWsJson(socket, payload) {
   socket.write(encodeFrame(0x1, buf));
 }
 
-export function attachWebSocketServer(server, { authenticate, onConnect, onMessage, onClose }) {
+function isOriginAllowed(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true; // Non-browser clients (e.g. integration tests) may omit Origin
+  try {
+    const parsed = new URL(origin);
+    return parsed.host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+export function attachWebSocketServer(server, { authenticateTicket, onConnect, onMessage, onClose }) {
   server.on('upgrade', (req, socket) => {
     const upgrade = (req.headers.upgrade || '').toLowerCase();
     const key = req.headers['sec-websocket-key'];
@@ -39,9 +51,23 @@ export function attachWebSocketServer(server, { authenticate, onConnect, onMessa
       return;
     }
 
-    const url = new URL(req.url || '/', 'http://localhost');
-    const token = url.searchParams.get('token') || '';
-    const user = authenticate(token);
+    if (!isOriginAllowed(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    const ticket = url.searchParams.get('ticket') || '';
+    const user = authenticateTicket(ticket);
     if (!user) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
@@ -75,6 +101,12 @@ export function attachWebSocketServer(server, { authenticate, onConnect, onMessa
     onConnect(user, socket);
 
     socket.on('data', (chunk) => {
+      if (buffer.length + chunk.length > MAX_FRAME_BYTES * 2) {
+        socket.write(encodeFrame(0x8));
+        socket.destroy();
+        cleanup();
+        return;
+      }
       buffer = Buffer.concat([buffer, chunk]);
       while (buffer.length >= 2) {
         const firstByte = buffer[0];
@@ -91,12 +123,19 @@ export function attachWebSocketServer(server, { authenticate, onConnect, onMessa
         } else if (payloadLen === 127) {
           if (buffer.length < 10) return;
           const bigLen = buffer.readBigUInt64BE(2);
-          if (bigLen > 1024n * 1024n) {
+          if (bigLen > BigInt(MAX_FRAME_BYTES)) {
             socket.destroy();
+            cleanup();
             return;
           }
           payloadLen = Number(bigLen);
           offset = 10;
+        }
+
+        if (payloadLen > MAX_FRAME_BYTES) {
+          socket.destroy();
+          cleanup();
+          return;
         }
 
         const maskSize = masked ? 4 : 0;
@@ -127,7 +166,9 @@ export function attachWebSocketServer(server, { authenticate, onConnect, onMessa
         if (opcode === 0x1) {
           try {
             const parsed = JSON.parse(payload.toString('utf8'));
-            onMessage(user, socket, parsed);
+            if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+              onMessage(user, socket, parsed);
+            }
           } catch {
             sendWsJson(socket, { type: 'error', error: 'Invalid JSON WebSocket message.' });
           }

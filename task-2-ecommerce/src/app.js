@@ -1,8 +1,10 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { hashPassword, signToken, verifyPassword, verifyToken } from './auth.js';
+import { createRateLimiter, SECURITY_HEADERS } from './security.js';
 import {
   ORDER_STATUSES,
   validateLogin,
@@ -23,15 +25,21 @@ const MIME_TYPES = {
 };
 
 class HttpError extends Error {
-  constructor(status, message, details = null) {
+  constructor(status, message, details = null, headers = null) {
     super(message);
     this.status = status;
     this.details = details;
+    this.headers = headers;
   }
 }
 
-function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+function sendJson(res, status, data, extraHeaders = {}) {
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'Cache-Control': 'no-store',
+    'Content-Type': 'application/json; charset=utf-8',
+    ...extraHeaders,
+  });
   res.end(JSON.stringify(data));
 }
 
@@ -40,7 +48,7 @@ async function readJsonBody(req) {
   let total = 0;
   for await (const chunk of req) {
     total += chunk.length;
-    if (total > 1024 * 1024) {
+    if (total > 256 * 1024) {
       throw new HttpError(413, 'Request body too large.');
     }
     chunks.push(chunk);
@@ -48,43 +56,82 @@ async function readJsonBody(req) {
   const raw = Buffer.concat(chunks).toString('utf8').trim();
   if (!raw) return {};
   try {
-    return JSON.parse(raw);
-  } catch {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      throw new HttpError(400, 'JSON payload must be an object.');
+    }
+    return parsed;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
     throw new HttpError(400, 'Invalid JSON payload.');
   }
 }
 
-function getAuthenticatedUser(req, db) {
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
-    throw new HttpError(401, 'Authentication required.');
-  }
-  const token = authHeader.slice(7).trim();
-  const payload = verifyToken(token);
-  if (!payload?.userId) {
-    throw new HttpError(401, 'Invalid or expired token.');
-  }
-  const user = db
-    .prepare('SELECT id, name, email, role, created_at FROM users WHERE id = ?')
-    .get(payload.userId);
-  if (!user) {
-    throw new HttpError(401, 'User account not found.');
-  }
-  return user;
+function getClientIp(req) {
+  return req.socket?.remoteAddress || 'unknown';
 }
 
-function requireAdmin(req, db) {
-  const user = getAuthenticatedUser(req, db);
-  if (user.role !== 'admin') {
-    throw new HttpError(403, 'Administrator privileges required.');
+function serveStatic(req, res, pathname) {
+  const method = req.method || 'GET';
+  if (method !== 'GET' && method !== 'HEAD') {
+    res.writeHead(405, { ...SECURITY_HEADERS, Allow: 'GET, HEAD', 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Method Not Allowed');
+    return;
   }
-  return user;
+
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+
+  if (decoded.includes('\0')) {
+    res.writeHead(400, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Bad Request');
+    return;
+  }
+
+  const rel = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '');
+  if (rel.split('/').some((part) => part.startsWith('.') || part === '..')) {
+    res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not Found');
+    return;
+  }
+
+  const filePath = path.resolve(PUBLIC_DIR, rel);
+  if (!filePath.startsWith(PUBLIC_DIR + path.sep)) {
+    res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return;
+  }
+
+  fs.stat(filePath, (statErr, stats) => {
+    if (statErr || !stats.isFile()) {
+      res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Not Found');
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, {
+      ...SECURITY_HEADERS,
+      'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    });
+    if (method === 'HEAD') {
+      res.end();
+      return;
+    }
+    fs.createReadStream(filePath).pipe(res);
+  });
 }
 
 function getCartSnapshot(db, userId) {
   const items = db
     .prepare(
-      `SELECT c.product_id, c.quantity, p.name, p.price, p.stock, p.category, p.image_emoji
+      `SELECT c.product_id, c.quantity, p.name, p.price, p.stock, p.category, p.icon_key
        FROM cart_items c
        JOIN products p ON p.id = c.product_id
        WHERE c.user_id = ?
@@ -106,42 +153,71 @@ function attachOrderItems(db, orders) {
   }));
 }
 
-function serveStatic(res, pathname) {
-  const rel = pathname === '/' ? '/index.html' : pathname;
-  const normalized = path.normalize(rel).replace(/^(\.\.[/\\])+/, '');
-  const filePath = path.join(PUBLIC_DIR, normalized);
+export function createApp(db, options = {}) {
+  const jwtSecret = options.jwtSecret || crypto.randomBytes(32).toString('hex');
+  const authLimiter = createRateLimiter({
+    windowMs: options.authWindowMs ?? 60_000,
+    max: options.authRateLimitMax ?? 25,
+  });
 
-  if (!filePath.startsWith(PUBLIC_DIR)) {
-    res.writeHead(403);
-    res.end('Forbidden');
-    return;
+  function getAuthenticatedUser(req) {
+    const authHeader = req.headers.authorization || '';
+    if (!authHeader.startsWith('Bearer ')) {
+      throw new HttpError(401, 'Authentication required.');
+    }
+    const token = authHeader.slice(7).trim();
+    const payload = verifyToken(token, jwtSecret);
+    if (!payload?.userId) {
+      throw new HttpError(401, 'Invalid or expired token.');
+    }
+    const user = db
+      .prepare('SELECT id, name, email, role, created_at FROM users WHERE id = ?')
+      .get(payload.userId);
+    if (!user) {
+      throw new HttpError(401, 'User account not found.');
+    }
+    return user;
   }
 
-  fs.readFile(filePath, (err, content) => {
-    if (err) {
-      res.writeHead(err.code === 'ENOENT' ? 404 : 500, { 'Content-Type': 'text/plain' });
-      res.end(err.code === 'ENOENT' ? 'Not Found' : 'Internal Server Error');
+  function requireAdmin(req) {
+    const user = getAuthenticatedUser(req);
+    if (user.role !== 'admin') {
+      throw new HttpError(403, 'Administrator privileges required.');
+    }
+    return user;
+  }
+
+  return http.createServer(async (req, res) => {
+    let url;
+    try {
+      url = new URL(req.url || '/', 'http://localhost');
+    } catch {
+      sendJson(res, 400, { error: 'Malformed request URL.' });
       return;
     }
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-    res.end(content);
-  });
-}
 
-export function createApp(db) {
-  return http.createServer(async (req, res) => {
-    const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
     const method = req.method || 'GET';
 
     if (!pathname.startsWith('/api/')) {
-      serveStatic(res, pathname);
+      serveStatic(req, res, pathname);
       return;
     }
 
     try {
-      // Auth routes
+      // Rate limit auth endpoints
+      if (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register')) {
+        const limit = authLimiter(`${pathname}:${getClientIp(req)}`);
+        if (!limit.allowed) {
+          throw new HttpError(
+            429,
+            'Too many authentication attempts. Please try again shortly.',
+            null,
+            { 'Retry-After': String(limit.retryAfterSeconds) }
+          );
+        }
+      }
+
       if (method === 'POST' && pathname === '/api/auth/register') {
         const body = await readJsonBody(req);
         const { valid, errors, data } = validateRegister(body);
@@ -157,7 +233,7 @@ export function createApp(db) {
         const user = db
           .prepare('SELECT id, name, email, role, created_at FROM users WHERE id = ?')
           .get(result.lastInsertRowid);
-        const token = signToken({ userId: user.id, role: user.role });
+        const token = signToken({ userId: user.id, role: user.role }, jwtSecret);
         sendJson(res, 201, { user, token });
         return;
       }
@@ -173,13 +249,13 @@ export function createApp(db) {
         }
 
         const user = { id: row.id, name: row.name, email: row.email, role: row.role, created_at: row.created_at };
-        const token = signToken({ userId: user.id, role: user.role });
+        const token = signToken({ userId: user.id, role: user.role }, jwtSecret);
         sendJson(res, 200, { user, token });
         return;
       }
 
       if (method === 'GET' && pathname === '/api/auth/me') {
-        const user = getAuthenticatedUser(req, db);
+        const user = getAuthenticatedUser(req);
         sendJson(res, 200, { user });
         return;
       }
@@ -206,13 +282,13 @@ export function createApp(db) {
         }
         if (minPrice !== null && minPrice !== '') {
           const min = Number(minPrice);
-          if (!Number.isFinite(min)) throw new HttpError(400, 'Invalid minPrice filter.');
+          if (!Number.isFinite(min) || min < 0) throw new HttpError(400, 'Invalid minPrice filter.');
           clauses.push('price >= ?');
           params.push(min);
         }
         if (maxPrice !== null && maxPrice !== '') {
           const max = Number(maxPrice);
-          if (!Number.isFinite(max)) throw new HttpError(400, 'Invalid maxPrice filter.');
+          if (!Number.isFinite(max) || max < 0) throw new HttpError(400, 'Invalid maxPrice filter.');
           clauses.push('price <= ?');
           params.push(max);
         }
@@ -245,7 +321,7 @@ export function createApp(db) {
           return;
         }
         if (method === 'PUT') {
-          requireAdmin(req, db);
+          requireAdmin(req);
           const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
           if (!existing) throw new HttpError(404, 'Product not found.');
           const body = await readJsonBody(req);
@@ -253,14 +329,14 @@ export function createApp(db) {
           if (!valid) throw new HttpError(400, 'Validation failed.', errors);
 
           db.prepare(
-            'UPDATE products SET name = ?, description = ?, category = ?, price = ?, stock = ?, image_emoji = ? WHERE id = ?'
-          ).run(data.name, data.description, data.category, data.price, data.stock, data.image_emoji, productId);
+            'UPDATE products SET name = ?, description = ?, category = ?, price = ?, stock = ?, icon_key = ? WHERE id = ?'
+          ).run(data.name, data.description, data.category, data.price, data.stock, data.icon_key, productId);
           const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
           sendJson(res, 200, { product });
           return;
         }
         if (method === 'DELETE') {
-          requireAdmin(req, db);
+          requireAdmin(req);
           const info = db.prepare('DELETE FROM products WHERE id = ?').run(productId);
           if (info.changes === 0) throw new HttpError(404, 'Product not found.');
           sendJson(res, 200, { deleted: true });
@@ -269,16 +345,16 @@ export function createApp(db) {
       }
 
       if (method === 'POST' && pathname === '/api/products') {
-        requireAdmin(req, db);
+        requireAdmin(req);
         const body = await readJsonBody(req);
         const { valid, errors, data } = validateProduct(body);
         if (!valid) throw new HttpError(400, 'Validation failed.', errors);
 
         const result = db
           .prepare(
-            'INSERT INTO products (name, description, category, price, stock, image_emoji) VALUES (?, ?, ?, ?, ?, ?)'
+            'INSERT INTO products (name, description, category, price, stock, icon_key) VALUES (?, ?, ?, ?, ?, ?)'
           )
-          .run(data.name, data.description, data.category, data.price, data.stock, data.image_emoji);
+          .run(data.name, data.description, data.category, data.price, data.stock, data.icon_key);
         const product = db.prepare('SELECT * FROM products WHERE id = ?').get(result.lastInsertRowid);
         sendJson(res, 201, { product });
         return;
@@ -286,13 +362,13 @@ export function createApp(db) {
 
       // Cart routes
       if (method === 'GET' && pathname === '/api/cart') {
-        const user = getAuthenticatedUser(req, db);
+        const user = getAuthenticatedUser(req);
         sendJson(res, 200, getCartSnapshot(db, user.id));
         return;
       }
 
       if (method === 'POST' && pathname === '/api/cart') {
-        const user = getAuthenticatedUser(req, db);
+        const user = getAuthenticatedUser(req);
         const body = await readJsonBody(req);
         const productId = Number(body.product_id);
         const quantity = Number(body.quantity ?? 1);
@@ -300,8 +376,8 @@ export function createApp(db) {
         if (!Number.isInteger(productId) || productId <= 0) {
           throw new HttpError(400, 'Valid product_id is required.');
         }
-        if (!Number.isInteger(quantity) || quantity <= 0) {
-          throw new HttpError(400, 'Quantity must be a positive integer.');
+        if (!Number.isInteger(quantity) || quantity <= 0 || quantity > 99) {
+          throw new HttpError(400, 'Quantity must be between 1 and 99.');
         }
 
         const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
@@ -335,14 +411,14 @@ export function createApp(db) {
 
       const cartProductMatch = pathname.match(/^\/api\/cart\/(\d+)$/);
       if (cartProductMatch) {
-        const user = getAuthenticatedUser(req, db);
+        const user = getAuthenticatedUser(req);
         const productId = Number(cartProductMatch[1]);
 
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
           const quantity = Number(body.quantity);
-          if (!Number.isInteger(quantity) || quantity < 0) {
-            throw new HttpError(400, 'Quantity must be a non-negative integer.');
+          if (!Number.isInteger(quantity) || quantity < 0 || quantity > 99) {
+            throw new HttpError(400, 'Quantity must be an integer between 0 and 99.');
           }
 
           if (quantity === 0) {
@@ -374,16 +450,14 @@ export function createApp(db) {
 
       // Orders routes
       if (method === 'GET' && pathname === '/api/orders') {
-        const user = getAuthenticatedUser(req, db);
-        const rows = db
-          .prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC')
-          .all(user.id);
+        const user = getAuthenticatedUser(req);
+        const rows = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC').all(user.id);
         sendJson(res, 200, { orders: attachOrderItems(db, rows) });
         return;
       }
 
       if (method === 'POST' && pathname === '/api/orders') {
-        const user = getAuthenticatedUser(req, db);
+        const user = getAuthenticatedUser(req);
         const body = await readJsonBody(req);
         const { valid, errors, data } = validateOrder(body);
         if (!valid) throw new HttpError(400, 'Validation failed.', errors);
@@ -436,9 +510,9 @@ export function createApp(db) {
         return;
       }
 
-      // Admin order management
+      // Admin order management & metrics
       if (method === 'GET' && pathname === '/api/admin/orders') {
-        requireAdmin(req, db);
+        requireAdmin(req);
         const rows = db
           .prepare(
             `SELECT o.*, u.name AS customer_name, u.email AS customer_email
@@ -447,13 +521,31 @@ export function createApp(db) {
              ORDER BY o.id DESC`
           )
           .all();
-        sendJson(res, 200, { orders: attachOrderItems(db, rows) });
+
+        const lowStockCount = db.prepare('SELECT COUNT(*) AS count FROM products WHERE stock <= 5').get().count;
+        const byStatus = Object.fromEntries(ORDER_STATUSES.map((s) => [s, 0]));
+        let totalRevenue = 0;
+        for (const o of rows) {
+          if (byStatus[o.status] !== undefined) byStatus[o.status] += 1;
+          if (o.status !== 'cancelled') totalRevenue += Number(o.total_amount || 0);
+        }
+
+        sendJson(res, 200, {
+          orders: attachOrderItems(db, rows),
+          summary: {
+            totalRevenue: Math.round(totalRevenue * 100) / 100,
+            totalOrders: rows.length,
+            pendingOrders: byStatus.pending,
+            lowStockCount,
+            byStatus,
+          },
+        });
         return;
       }
 
       const adminOrderMatch = pathname.match(/^\/api\/admin\/orders\/(\d+)$/);
       if (method === 'PATCH' && adminOrderMatch) {
-        requireAdmin(req, db);
+        requireAdmin(req);
         const orderId = Number(adminOrderMatch[1]);
         const body = await readJsonBody(req);
         const status = String(body.status ?? '').trim();
@@ -471,10 +563,12 @@ export function createApp(db) {
       throw new HttpError(404, `Route ${method} ${pathname} not found.`);
     } catch (err) {
       if (err instanceof HttpError) {
-        sendJson(res, err.status, {
-          error: err.message,
-          ...(err.details ? { details: err.details } : {}),
-        });
+        sendJson(
+          res,
+          err.status,
+          { error: err.message, ...(err.details ? { details: err.details } : {}) },
+          err.headers || {}
+        );
         return;
       }
       console.error('Unhandled API error:', err);

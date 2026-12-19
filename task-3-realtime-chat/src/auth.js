@@ -1,7 +1,5 @@
 import crypto from 'node:crypto';
 
-const DEFAULT_SECRET = process.env.JWT_SECRET || 'qskill-chat-dev-secret-change-in-prod';
-
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -17,7 +15,10 @@ export function verifyPassword(password, storedHash) {
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
-export function signToken(payload, secret = DEFAULT_SECRET, ttlSeconds = 60 * 60 * 24 * 7) {
+export function signToken(payload, secret, ttlSeconds = 60 * 60 * 24 * 7) {
+  if (!secret || secret.length < 32) {
+    throw new Error('JWT signing secret must be at least 32 characters.');
+  }
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const now = Math.floor(Date.now() / 1000);
   const body = Buffer.from(JSON.stringify({ ...payload, iat: now, exp: now + ttlSeconds })).toString('base64url');
@@ -25,8 +26,8 @@ export function signToken(payload, secret = DEFAULT_SECRET, ttlSeconds = 60 * 60
   return `${header}.${body}.${sig}`;
 }
 
-export function verifyToken(token, secret = DEFAULT_SECRET) {
-  if (!token || typeof token !== 'string') return null;
+export function verifyToken(token, secret) {
+  if (!token || typeof token !== 'string' || !secret) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const [header, body, sig] = parts;

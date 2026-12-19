@@ -4,6 +4,7 @@ import { escapeHtml, filterProjects, validateContactForm } from '../src/utils/va
 import { portfolioData } from '../src/data/portfolioData.js';
 import { renderProjectCard } from '../src/components/ProjectCard.js';
 import { renderSkillCard } from '../src/components/SkillCard.js';
+import { createPortfolioServer } from '../server.js';
 
 test('validateContactForm rejects invalid inputs with specific field errors', () => {
   const result = validateContactForm({
@@ -43,7 +44,7 @@ test('filterProjects filters by category and search query', () => {
   assert.equal(wsSearch[0].id, 'realtime-chat');
 });
 
-test('component renderers escape HTML and render expected markup', () => {
+test('component renderers escape HTML and avoid inline styles', () => {
   const escaped = escapeHtml('<script>alert(1)</script>');
   assert.equal(escaped, '&lt;script&gt;alert(1)&lt;/script&gt;');
 
@@ -58,5 +59,30 @@ test('component renderers escape HTML and render expected markup', () => {
   assert.match(cardHtml, /data-project-id="demo"/);
 
   const skillHtml = renderSkillCard({ name: 'Node.js', category: 'Backend', level: 88, years: '2 yrs' });
-  assert.match(skillHtml, /width: 88%/);
+  assert.match(skillHtml, /value="88"/);
+  assert.doesNotMatch(skillHtml, /style="/);
+});
+
+test('portfolio static server enforces security headers and blocks non-public files', async () => {
+  const server = createPortfolioServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const home = await fetch(`${baseUrl}/`);
+    assert.equal(home.status, 200);
+    assert.equal(home.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(home.headers.get('x-frame-options'), 'DENY');
+    assert.match(home.headers.get('content-security-policy'), /style-src 'self'/);
+
+    const blockedPkg = await fetch(`${baseUrl}/package.json`);
+    assert.equal(blockedPkg.status, 404);
+
+    const blockedServer = await fetch(`${baseUrl}/server.js`);
+    assert.equal(blockedServer.status, 404);
+
+    const blockedDot = await fetch(`${baseUrl}/.gitignore`);
+    assert.equal(blockedDot.status, 404);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

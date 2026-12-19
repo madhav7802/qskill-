@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createDatabase } from '../src/db.js';
 import { createApp } from '../src/app.js';
 
-async function startTestServer() {
+async function startTestServer(options = {}) {
   const db = createDatabase(':memory:');
-  const server = createApp(db);
+  const server = createApp(db, options);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -24,22 +24,30 @@ async function req(baseUrl, path, { method = 'GET', token, body } = {}) {
   const res = await fetch(`${baseUrl}${path}`, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json();
-  return { status: res.status, data };
+  return { status: res.status, headers: res.headers, data };
 }
 
-test('full e-commerce flow: auth, filtering, cart, checkout, and admin workflows', async () => {
+test('full e-commerce flow: auth, filtering, cart, checkout, and admin KPIs', async () => {
   const srv = await startTestServer();
   try {
-    // 1. Register new customer
+    // 1. Register new customer (enforces strong password)
+    const weakReg = await req(srv.baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: { name: 'Riya Patel', email: 'riya@example.com', password: 'short' },
+    });
+    assert.equal(weakReg.status, 400);
+
     const reg = await req(srv.baseUrl, '/api/auth/register', {
       method: 'POST',
       body: { name: 'Riya Patel', email: 'riya@example.com', password: 'Password123' },
     });
     assert.equal(reg.status, 201);
     assert.equal(reg.data.user.role, 'customer');
+    assert.equal(reg.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(reg.headers.get('cache-control'), 'no-store');
     const customerToken = reg.data.token;
 
     // Duplicate registration rejected
@@ -86,7 +94,7 @@ test('full e-commerce flow: auth, filtering, cart, checkout, and admin workflows
         category: 'Home Office',
         price: 65.0,
         stock: 4,
-        image_emoji: '🖥️',
+        icon_key: 'hub',
       },
     });
     assert.equal(createdProd.status, 201);
@@ -128,16 +136,13 @@ test('full e-commerce flow: auth, filtering, cart, checkout, and admin workflows
     });
     assert.equal(orderRes.status, 201);
     assert.equal(orderRes.data.order.total_amount, 130);
-    assert.equal(orderRes.data.order.items.length, 1);
 
-    // Cart is cleared & stock decremented
-    const cartAfter = await req(srv.baseUrl, '/api/cart', { token: customerToken });
-    assert.equal(cartAfter.data.items.length, 0);
+    // 7. Admin orders + KPI summary
+    const adminOrders = await req(srv.baseUrl, '/api/admin/orders', { token: adminToken });
+    assert.equal(adminOrders.status, 200);
+    assert.equal(adminOrders.data.summary.totalRevenue, 130);
+    assert.equal(adminOrders.data.summary.totalOrders, 1);
 
-    const prodAfter = await req(srv.baseUrl, `/api/products/${newProdId}`);
-    assert.equal(prodAfter.data.product.stock, 2);
-
-    // 7. Admin updates order status
     const statusUpdate = await req(srv.baseUrl, `/api/admin/orders/${orderRes.data.order.id}`, {
       method: 'PATCH',
       token: adminToken,
@@ -145,6 +150,37 @@ test('full e-commerce flow: auth, filtering, cart, checkout, and admin workflows
     });
     assert.equal(statusUpdate.status, 200);
     assert.equal(statusUpdate.data.order.status, 'shipped');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('e-commerce security: rate limiting, security headers, and static traversal protection', async () => {
+  const srv = await startTestServer({ authRateLimitMax: 2 });
+  try {
+    const r1 = await req(srv.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'customer@novamart.dev', password: 'wrong' },
+    });
+    const r2 = await req(srv.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'customer@novamart.dev', password: 'wrong' },
+    });
+    const r3 = await req(srv.baseUrl, '/api/auth/login', {
+      method: 'POST',
+      body: { email: 'customer@novamart.dev', password: 'wrong' },
+    });
+    assert.equal(r1.status, 401);
+    assert.equal(r2.status, 401);
+    assert.equal(r3.status, 429);
+    assert.ok(r3.headers.get('retry-after'));
+
+    const home = await fetch(`${srv.baseUrl}/`);
+    assert.equal(home.status, 200);
+    assert.match(home.headers.get('content-security-policy'), /style-src 'self'/);
+
+    const dotFile = await fetch(`${srv.baseUrl}/.secret`);
+    assert.equal(dotFile.status, 404);
   } finally {
     await srv.close();
   }

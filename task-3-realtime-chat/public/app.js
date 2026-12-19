@@ -5,6 +5,7 @@ const state = {
   conversations: [],
   activeConvId: null,
   messages: [],
+  msgQuery: '',
   onlineUserIds: new Set(),
   ws: null,
   typingUsers: new Map(),
@@ -18,6 +19,19 @@ const esc = (v) =>
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+
+function initials(name) {
+  return String(name || '?')
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() || '')
+    .join('');
+}
+
+function avatarTone(id) {
+  return `tone-${(Number(id) || 0) % 4}`;
+}
 
 async function api(path, options = {}) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
@@ -33,23 +47,37 @@ async function api(path, options = {}) {
 
 function setWsBadge(connected) {
   const el = document.getElementById('ws-status');
+  const reconnectBtn = document.getElementById('ws-reconnect-btn');
   el.textContent = connected ? 'Live (WebSocket)' : 'Disconnected';
   el.className = `status-pill ${connected ? 'online' : 'offline'}`;
+  reconnectBtn.classList.toggle('hidden', connected);
 }
 
-function connectWebSocket() {
+async function connectWebSocket() {
   if (!state.token) return;
-  if (state.ws) state.ws.close();
+  if (state.ws) {
+    state.ws.close();
+    state.ws = null;
+  }
+
+  let ticket;
+  try {
+    const data = await api('/api/ws-ticket', { method: 'POST' });
+    ticket = data.ticket;
+  } catch {
+    setWsBadge(false);
+    return;
+  }
 
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws?token=${encodeURIComponent(state.token)}`);
+  const ws = new WebSocket(`${proto}//${location.host}/ws?ticket=${encodeURIComponent(ticket)}`);
   state.ws = ws;
 
   ws.addEventListener('open', () => setWsBadge(true));
   ws.addEventListener('close', () => {
     setWsBadge(false);
     if (state.token && state.ws === ws) {
-      setTimeout(connectWebSocket, 2500);
+      setTimeout(() => connectWebSocket(), 2500);
     }
   });
 
@@ -76,6 +104,12 @@ function connectWebSocket() {
         if (m.sender_id !== state.user.id && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'mark_read', conversation_id: m.conversation_id }));
         }
+      }
+      await loadConversations();
+    } else if (msg.type === 'message_deleted') {
+      if (msg.conversation_id === state.activeConvId) {
+        state.messages = state.messages.filter((m) => m.id !== msg.message_id);
+        renderMessages();
       }
       await loadConversations();
     } else if (msg.type === 'typing') {
@@ -117,9 +151,12 @@ async function loadUsers(search = '') {
       const online = state.onlineUserIds.has(u.id) || u.online;
       return `
         <button type="button" class="user-item" data-user-id="${u.id}">
-          <div>
-            <div><span class="dot ${online ? 'online' : ''}"></span><strong>${esc(u.display_name)}</strong></div>
-            <div class="muted">@${esc(u.username)} · ${esc(u.bio || 'Member')}</div>
+          <div class="user-row-left">
+            <span class="avatar-chip ${avatarTone(u.id)}">${esc(initials(u.display_name))}</span>
+            <div>
+              <div><span class="dot ${online ? 'online' : ''}"></span><strong>${esc(u.display_name)}</strong></div>
+              <div class="muted">@${esc(u.username)} · ${esc(u.bio || 'Member')}</div>
+            </div>
           </div>
           <span class="muted">Chat</span>
         </button>
@@ -166,12 +203,15 @@ function renderConversations() {
 function updateActiveChatHeader() {
   const titleEl = document.getElementById('active-chat-title');
   const metaEl = document.getElementById('active-chat-meta');
+  const searchEl = document.getElementById('msg-search-input');
   const conv = state.conversations.find((c) => c.id === state.activeConvId);
   if (!conv) {
     titleEl.textContent = 'Select a conversation';
     metaEl.textContent = '';
+    searchEl.classList.add('hidden');
     return;
   }
+  searchEl.classList.remove('hidden');
   titleEl.textContent = conv.is_group ? `# ${conv.title}` : conv.title;
   if (conv.is_group) {
     const onlineCount = conv.members.filter((m) => state.onlineUserIds.has(m.id) || m.online).length;
@@ -185,6 +225,8 @@ function updateActiveChatHeader() {
 
 async function openConversation(conversationId) {
   state.activeConvId = conversationId;
+  state.msgQuery = '';
+  document.getElementById('msg-search-input').value = '';
   state.typingUsers.clear();
   renderTypingIndicator();
   document.getElementById('chat-app').classList.add('in-chat');
@@ -199,14 +241,23 @@ async function openConversation(conversationId) {
 function renderMessages() {
   const list = document.getElementById('messages-list');
   const conv = state.conversations.find((c) => c.id === state.activeConvId);
-  if (!state.messages.length) {
-    list.innerHTML = `<p class="empty-msg">No messages yet. Say hello!</p>`;
+  const query = state.msgQuery.trim().toLowerCase();
+  const visible = query
+    ? state.messages.filter(
+        (m) => m.content.toLowerCase().includes(query) || m.sender_name.toLowerCase().includes(query)
+      )
+    : state.messages;
+
+  if (!visible.length) {
+    list.innerHTML = `<p class="empty-msg">${
+      query ? 'No messages match your search.' : 'No messages yet. Say hello!'
+    }</p>`;
     return;
   }
 
   const otherMembers = conv ? conv.members.filter((m) => m.id !== state.user.id) : [];
 
-  list.innerHTML = state.messages
+  list.innerHTML = visible
     .map((m) => {
       const mine = m.sender_id === state.user.id;
       const seenBySomeone =
@@ -216,14 +267,20 @@ function renderMessages() {
         <article class="msg-bubble ${mine ? 'mine' : ''}">
           <div class="msg-meta">
             <strong>${esc(mine ? 'You' : m.sender_name)}</strong>
-            <span>${esc(m.created_at.slice(11, 16))}${statusText}</span>
+            <span>
+              ${esc(m.created_at.slice(11, 16))}${statusText}
+              ${mine ? `<button type="button" class="msg-delete-btn" data-msg-id="${m.id}">Delete</button>` : ''}
+            </span>
           </div>
           <div>${esc(m.content)}</div>
         </article>
       `;
     })
     .join('');
-  list.scrollTop = list.scrollHeight;
+
+  if (!query) {
+    list.scrollTop = list.scrollHeight;
+  }
 }
 
 async function enterWorkspace(user) {
@@ -232,7 +289,7 @@ async function enterWorkspace(user) {
   document.getElementById('chat-app').classList.remove('hidden');
   document.getElementById('current-user-label').textContent = `${user.display_name} (@${user.username})`;
 
-  connectWebSocket();
+  await connectWebSocket();
   await Promise.all([loadUsers(), loadConversations()]);
   if (state.conversations.length > 0 && !state.activeConvId) {
     await openConversation(state.conversations[0].id);
@@ -289,13 +346,46 @@ function bindEvents() {
     state.user = null;
     state.activeConvId = null;
     localStorage.removeItem('pc_token');
-    if (state.ws) state.ws.close();
+    if (state.ws) {
+      state.ws.close();
+      state.ws = null;
+    }
     document.getElementById('chat-app').classList.add('hidden');
     document.getElementById('auth-screen').classList.remove('hidden');
   });
 
+  document.getElementById('ws-reconnect-btn').addEventListener('click', () => {
+    connectWebSocket();
+  });
+
   document.getElementById('user-search-input').addEventListener('input', (e) => {
     loadUsers(e.target.value).catch(() => {});
+  });
+
+  document.getElementById('msg-search-input').addEventListener('input', (e) => {
+    state.msgQuery = e.target.value;
+    renderMessages();
+  });
+
+  const messagesList = document.getElementById('messages-list');
+  const scrollBtn = document.getElementById('scroll-bottom-btn');
+  messagesList.addEventListener('scroll', () => {
+    const distanceFromBottom = messagesList.scrollHeight - messagesList.scrollTop - messagesList.clientHeight;
+    scrollBtn.classList.toggle('hidden', distanceFromBottom < 120);
+  });
+
+  scrollBtn.addEventListener('click', () => {
+    messagesList.scrollTo({ top: messagesList.scrollHeight, behavior: 'smooth' });
+  });
+
+  messagesList.addEventListener('click', async (e) => {
+    const delBtn = e.target.closest('.msg-delete-btn');
+    if (!delBtn) return;
+    try {
+      await api(`/api/messages/${delBtn.dataset.msgId}`, { method: 'DELETE' });
+    } catch {
+      // Ignore if already deleted
+    }
   });
 
   document.getElementById('users-results').addEventListener('click', async (e) => {
@@ -348,7 +438,6 @@ function bindEvents() {
     }
   });
 
-  // Group channel creation modal
   document.getElementById('open-group-modal').addEventListener('click', async () => {
     const { users } = await api('/api/users');
     document.getElementById('group-members-checklist').innerHTML = users

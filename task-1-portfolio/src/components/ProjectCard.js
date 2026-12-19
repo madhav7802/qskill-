@@ -2,7 +2,7 @@ import { escapeHtml } from '../utils/validation.js';
 
 export function renderProjectCard(project) {
   return `
-    <article class="project-card" data-project-id="${escapeHtml(project.id)}">
+    <article class="project-card reveal" data-project-id="${escapeHtml(project.id)}">
       <div class="project-card-head">
         <h3>${escapeHtml(project.title)}</h3>
         <span class="skill-category">${escapeHtml(project.category)}</span>
