@@ -1,13 +1,16 @@
-import { portfolioData } from './data/portfolioData.js?v=4';
-import { escapeHtml, filterProjects, validateContactForm } from './utils/validation.js?v=4';
-import { renderNavbar } from './components/Navbar.js?v=4';
-import { renderSkillCard } from './components/SkillCard.js?v=4';
-import { renderProjectCard } from './components/ProjectCard.js?v=4';
-import { renderTimelineItem } from './components/TimelineItem.js?v=4';
-import { closeProjectModal, openProjectModal } from './components/Modal.js?v=4';
-import { initFloatingLines } from './effects/FloatingLines.js?v=4';
-import { initBorderGlow } from './effects/BorderGlow.js?v=4';
-import { initTrueFocus } from './effects/TrueFocus.js?v=4';
+import { portfolioData } from './data/portfolioData.js?v=5';
+import { escapeHtml, filterProjects, validateContactForm } from './utils/validation.js?v=5';
+import { renderNavbar } from './components/Navbar.js?v=5';
+import { renderSkillCard } from './components/SkillCard.js?v=5';
+import { renderProjectCard } from './components/ProjectCard.js?v=5';
+import { renderTimelineItem } from './components/TimelineItem.js?v=5';
+import { closeProjectModal, openProjectModal } from './components/Modal.js?v=5';
+import { initFloatingLines } from './effects/FloatingLines.js?v=5';
+import { initBorderGlow } from './effects/BorderGlow.js?v=5';
+import { initTrueFocus } from './effects/TrueFocus.js?v=5';
+import { initSplashCursor } from './effects/SplashCursor.js?v=5';
+import { initChromaTilt } from './effects/ChromaTilt.js?v=5';
+import { initMagneticButtons, initScrollProgress } from './effects/Magnetic.js?v=5';
 
 const state = {
   theme: localStorage.getItem('portfolio_theme') || 'light',
@@ -105,6 +108,7 @@ function renderSkillsSection() {
         : portfolioData.skills.filter((s) => s.category === state.skillCategory);
     gridEl.innerHTML = visible.map(renderSkillCard).join('');
     initBorderGlow('#skills-grid .skill-card');
+    initChromaTilt('#skills-grid .skill-card', { maxTilt: 4 });
     observeReveals();
   };
 
@@ -133,6 +137,8 @@ function renderProjectsSection() {
     gridEl.innerHTML = filtered.map(renderProjectCard).join('');
     emptyEl.classList.toggle('hidden', filtered.length > 0);
     initBorderGlow('#projects-grid .project-card');
+    initChromaTilt('#projects-grid .project-card', { maxTilt: 5 });
+    initMagneticButtons('#projects-grid .btn');
     observeReveals();
   };
 
@@ -297,6 +303,8 @@ function init() {
   setupContactSection();
   setupActiveNavAndFooter();
 
+  initSplashCursor(document.getElementById('splash-cursor-canvas'));
+  initScrollProgress(document.getElementById('scroll-progress-bar'));
   initFloatingLines(
     document.getElementById('hero-floating-lines'),
     document.getElementById('about')
@@ -307,6 +315,8 @@ function init() {
     '3D & AI Web',
   ]);
   initBorderGlow('.hero-card, .contact-form', { initialSweep: true });
+  initChromaTilt('.hero-card, .timeline-item', { maxTilt: 5 });
+  initMagneticButtons('.hero-actions .btn, .filter-btn, .contact-form .btn');
 }
 
 init();

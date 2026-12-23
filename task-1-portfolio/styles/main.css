@@ -15,15 +15,13 @@ body.modal-open {
 }
 
 /* Scroll reveal (respects reduced motion) */
-.reveal {
+.reveal:not(.visible) {
   opacity: 0;
   transform: translateY(14px);
-  transition: opacity 0.35s ease, transform 0.35s ease;
 }
 
-.reveal.visible {
-  opacity: 1;
-  transform: translateY(0);
+.reveal {
+  transition: opacity 0.35s ease, transform 0.35s ease;
 }
 
 @media (prefers-reduced-motion: reduce) {

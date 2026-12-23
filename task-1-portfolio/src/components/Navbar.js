@@ -24,6 +24,9 @@ export function renderNavbar(container, { theme, onToggleTheme }) {
         </button>
       </div>
     </nav>
+    <div class="scroll-progress-track" aria-hidden="true">
+      <div id="scroll-progress-bar" class="scroll-progress-bar"></div>
+    </div>
   `;
 
   const themeBtn = container.querySelector('#theme-toggle');

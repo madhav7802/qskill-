@@ -84,6 +84,12 @@ test('portfolio static server enforces security headers and blocks non-public fi
     const floatingJs = await fetch(`${baseUrl}/src/effects/FloatingLines.js`);
     assert.equal(floatingJs.status, 200);
 
+    const splashJs = await fetch(`${baseUrl}/src/effects/SplashCursor.js`);
+    assert.equal(splashJs.status, 200);
+
+    const chromaJs = await fetch(`${baseUrl}/src/effects/ChromaTilt.js`);
+    assert.equal(chromaJs.status, 200);
+
     const blockedPkg = await fetch(`${baseUrl}/package.json`);
     assert.equal(blockedPkg.status, 404);
 
