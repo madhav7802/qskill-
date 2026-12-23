@@ -2,7 +2,6 @@ import { escapeHtml } from '../utils/validation.js';
 
 export function initTrueFocus(container, phrases = ['Software Engineer', 'Full Stack', 'AI Systems']) {
   if (!container || !phrases.length) return () => {};
-  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
   container.className = 'focus-container';
   container.innerHTML = `
@@ -69,17 +68,16 @@ export function initTrueFocus(container, phrases = ['Software Engineer', 'Full S
   resizeObs?.observe(container);
 
   requestAnimationFrame(updateFrame);
+  document.fonts?.ready.then(updateFrame);
 
-  const timer = reducedMotion
-    ? null
-    : setInterval(() => {
-        if (!paused && !document.hidden) {
-          setFocus((activeIndex + 1) % wordEls.length);
-        }
-      }, 2200);
+  const timer = setInterval(() => {
+    if (!paused && !document.hidden) {
+      setFocus((activeIndex + 1) % wordEls.length);
+    }
+  }, 1900);
 
   return () => {
-    if (timer) clearInterval(timer);
+    clearInterval(timer);
     resizeObs?.disconnect();
   };
 }

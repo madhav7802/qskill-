@@ -4,49 +4,61 @@ export function initFloatingLines(canvas, hostEl) {
   if (!ctx) return () => {};
 
   const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-  const lineColors = ['#38bdf8', '#818cf8', '#c084fc', '#f472b6'];
+  const speedScale = reducedMotion ? 0.35 : 1;
 
   let width = 0;
   let height = 0;
   let dpr = 1;
   let rafId = null;
   let isVisible = true;
-  let startTime = performance.now();
+  const startTime = performance.now();
 
   const mouse = { x: 0.5, y: 0.5, targetX: 0.5, targetY: 0.5, influence: 0, targetInfluence: 0 };
+
+  function getPalette() {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    return isDark
+      ? ['#38bdf8', '#818cf8', '#c084fc', '#f472b6']
+      : ['#2563eb', '#6366f1', '#9333ea', '#db2777'];
+  }
 
   function resize() {
     const rect = hostEl.getBoundingClientRect();
     width = Math.max(1, rect.width);
     height = Math.max(1, rect.height);
     dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.floor(width * dpr);
-    canvas.height = Math.floor(height * dpr);
+    const nextW = Math.floor(width * dpr);
+    const nextH = Math.floor(height * dpr);
+    if (canvas.width !== nextW || canvas.height !== nextH) {
+      canvas.width = nextW;
+      canvas.height = nextH;
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   function drawFrame(now) {
-    const t = reducedMotion ? 0 : (now - startTime) * 0.001;
-    mouse.x += (mouse.targetX - mouse.x) * 0.06;
-    mouse.y += (mouse.targetY - mouse.y) * 0.06;
-    mouse.influence += (mouse.targetInfluence - mouse.influence) * 0.06;
+    const t = ((now - startTime) * 0.001) * speedScale;
+    mouse.x += (mouse.targetX - mouse.x) * 0.07;
+    mouse.y += (mouse.targetY - mouse.y) * 0.07;
+    mouse.influence += (mouse.targetInfluence - mouse.influence) * 0.07;
 
     ctx.clearRect(0, 0, width, height);
 
+    const lineColors = getPalette();
     const waveGroups = [
-      { count: 5, baseY: height * 0.28, amp: 24, freq: 0.0055, speed: 0.55, spread: 14, color: lineColors[0], alpha: 0.26 },
-      { count: 6, baseY: height * 0.52, amp: 30, freq: 0.0045, speed: -0.45, spread: 16, color: lineColors[2], alpha: 0.24 },
-      { count: 5, baseY: height * 0.76, amp: 22, freq: 0.0062, speed: 0.4, spread: 13, color: lineColors[3], alpha: 0.22 },
+      { count: 5, baseY: height * 0.25, amp: 24, freq: 0.0055, speed: 0.65, spread: 14, color: lineColors[0], alpha: 0.34 },
+      { count: 6, baseY: height * 0.52, amp: 30, freq: 0.0045, speed: -0.55, spread: 16, color: lineColors[2], alpha: 0.32 },
+      { count: 5, baseY: height * 0.79, amp: 22, freq: 0.0062, speed: 0.5, spread: 13, color: lineColors[3], alpha: 0.28 },
     ];
 
     const step = Math.max(10, Math.floor(width / 70));
     const mousePxX = mouse.x * width;
     const mousePxY = mouse.y * height;
-    const bendRadiusSq = 220 * 220;
+    const bendRadiusSq = 230 * 230;
 
     for (const group of waveGroups) {
       ctx.strokeStyle = group.color;
-      ctx.lineWidth = 1.25;
+      ctx.lineWidth = 1.65;
 
       for (let i = 0; i < group.count; i++) {
         const offset = (i - (group.count - 1) / 2) * group.spread;
@@ -62,7 +74,7 @@ export function initFloatingLines(canvas, hostEl) {
             const dy = y - mousePxY;
             const distSq = dx * dx + dy * dy;
             const falloff = Math.exp(-distSq / bendRadiusSq);
-            y += (mousePxY - y) * falloff * 0.38 * mouse.influence;
+            y += (mousePxY - y) * falloff * 0.42 * mouse.influence;
           }
 
           if (x === 0) ctx.moveTo(x, y);
@@ -73,7 +85,7 @@ export function initFloatingLines(canvas, hostEl) {
     }
 
     ctx.globalAlpha = 1;
-    if (!reducedMotion && isVisible && !document.hidden) {
+    if (isVisible && !document.hidden) {
       rafId = requestAnimationFrame(drawFrame);
     } else {
       rafId = null;
@@ -81,7 +93,7 @@ export function initFloatingLines(canvas, hostEl) {
   }
 
   function startLoop() {
-    if (rafId === null && !reducedMotion && isVisible && !document.hidden) {
+    if (rafId === null && isVisible && !document.hidden) {
       rafId = requestAnimationFrame(drawFrame);
     }
   }
@@ -107,9 +119,15 @@ export function initFloatingLines(canvas, hostEl) {
   }
 
   resize();
-  drawFrame(performance.now());
+  startLoop();
 
-  const resizeObs = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+  const resizeObs =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          resize();
+          if (rafId === null && isVisible && !document.hidden) startLoop();
+        })
+      : null;
   resizeObs?.observe(hostEl);
 
   const intersectObs =

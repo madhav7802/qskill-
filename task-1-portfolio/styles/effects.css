@@ -11,11 +11,11 @@
   height: 100%;
   pointer-events: none;
   z-index: 0;
-  opacity: 0.55;
+  opacity: 0.78;
 }
 
 [data-theme="dark"] .floating-lines-canvas {
-  opacity: 0.72;
+  opacity: 0.88;
 }
 
 .hero-grid {
@@ -106,12 +106,12 @@
 .border-glow-card {
   --edge-proximity: 0;
   --cursor-angle: 45deg;
-  --edge-sensitivity: 25;
-  --color-sensitivity: 45;
-  --cone-spread: 26;
+  --edge-sensitivity: 0;
+  --color-sensitivity: 10;
+  --cone-spread: 28;
   --glow-padding: 18px;
-  --glow-color: rgba(56, 189, 248, 0.75);
-  --glow-color-soft: rgba(139, 92, 246, 0.28);
+  --glow-color: rgba(56, 189, 248, 0.85);
+  --glow-color-soft: rgba(139, 92, 246, 0.36);
 
   position: relative;
   isolation: isolate;
@@ -183,14 +183,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .focus-word,
-  .focus-frame,
   .border-glow-card::before,
   .border-glow-card > .edge-light {
-    transition: none;
-  }
-  .focus-word.blurred {
-    filter: none;
-    opacity: 0.85;
+    transition: opacity 0.25s ease;
   }
 }

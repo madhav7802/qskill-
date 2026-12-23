@@ -1,13 +1,13 @@
-import { portfolioData } from './data/portfolioData.js';
-import { escapeHtml, filterProjects, validateContactForm } from './utils/validation.js';
-import { renderNavbar } from './components/Navbar.js';
-import { renderSkillCard } from './components/SkillCard.js';
-import { renderProjectCard } from './components/ProjectCard.js';
-import { renderTimelineItem } from './components/TimelineItem.js';
-import { closeProjectModal, openProjectModal } from './components/Modal.js';
-import { initFloatingLines } from './effects/FloatingLines.js';
-import { initBorderGlow } from './effects/BorderGlow.js';
-import { initTrueFocus } from './effects/TrueFocus.js';
+import { portfolioData } from './data/portfolioData.js?v=4';
+import { escapeHtml, filterProjects, validateContactForm } from './utils/validation.js?v=4';
+import { renderNavbar } from './components/Navbar.js?v=4';
+import { renderSkillCard } from './components/SkillCard.js?v=4';
+import { renderProjectCard } from './components/ProjectCard.js?v=4';
+import { renderTimelineItem } from './components/TimelineItem.js?v=4';
+import { closeProjectModal, openProjectModal } from './components/Modal.js?v=4';
+import { initFloatingLines } from './effects/FloatingLines.js?v=4';
+import { initBorderGlow } from './effects/BorderGlow.js?v=4';
+import { initTrueFocus } from './effects/TrueFocus.js?v=4';
 
 const state = {
   theme: localStorage.getItem('portfolio_theme') || 'light',
