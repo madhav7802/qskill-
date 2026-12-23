@@ -1,0 +1,253 @@
+/* Subtle SplashCursor Canvas */
+.splash-cursor-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 45;
+}
+
+/* Ambient LightPillar Glow */
+body {
+  position: relative;
+  overflow-x: hidden;
+}
+
+body::before,
+body::after {
+  content: "";
+  position: fixed;
+  width: 440px;
+  height: 440px;
+  border-radius: 50%;
+  filter: blur(95px);
+  opacity: 0.16;
+  pointer-events: none;
+  z-index: 0;
+  animation: nmPillarDrift 12s ease-in-out infinite alternate;
+}
+
+body::before {
+  top: -120px;
+  left: -100px;
+  background: radial-gradient(circle, #6366f1, transparent 70%);
+}
+
+body::after {
+  bottom: -140px;
+  right: -100px;
+  background: radial-gradient(circle, #0ea5e9, transparent 70%);
+  animation-delay: -6s;
+}
+
+.topbar,
+.main-shell {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes nmPillarDrift {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  100% { transform: translate3d(26px, -20px, 0) scale(1.1); }
+}
+
+@keyframes nmCardRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nmDrawerSlide {
+  from {
+    opacity: 0;
+    transform: translateX(36px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes nmModalPop {
+  from {
+    opacity: 0;
+    transform: scale(0.94) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes nmToastSlide {
+  from {
+    opacity: 0;
+    transform: translateY(16px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes nmBadgePop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.38); }
+  100% { transform: scale(1); }
+}
+
+.product-card,
+.kpi-card {
+  animation: nmCardRise 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.drawer:not(.hidden) .drawer-panel {
+  animation: nmDrawerSlide 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.modal:not(.hidden) .modal-card {
+  animation: nmModalPop 0.25s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.toast:not(.hidden) {
+  animation: nmToastSlide 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.badge-count.pop {
+  animation: nmBadgePop 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Animated SVG Icon Hover inside Product Cards */
+.product-art .product-svg {
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), color 0.25s ease;
+}
+
+.product-card:hover .product-art .product-svg {
+  transform: scale(1.12) translateY(-2px);
+}
+
+/* Magnetic Buttons */
+.magnetic-btn {
+  --mag-x: 0px;
+  --mag-y: 0px;
+  transform: translate3d(var(--mag-x), var(--mag-y), 0);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.magnetic-btn:hover:not(:disabled) {
+  transform: translate3d(var(--mag-x), calc(var(--mag-y) - 1.5px), 0);
+  box-shadow: 0 8px 18px -8px rgba(79, 70, 229, 0.45);
+}
+
+/* BorderGlow + ChromaTilt on Storefront & Admin Cards */
+.chroma-glow-card {
+  --edge-proximity: 0;
+  --cursor-angle: 45deg;
+  --edge-sensitivity: 0;
+  --color-sensitivity: 10;
+  --cone-spread: 28;
+  --glow-padding: 16px;
+  --glow-color: rgba(79, 70, 229, 0.8);
+  --glow-color-soft: rgba(14, 165, 233, 0.28);
+  --mouse-x: 50%;
+  --mouse-y: 50%;
+  --tilt-x: 0deg;
+  --tilt-y: 0deg;
+
+  position: relative;
+  isolation: isolate;
+  overflow: visible;
+  transform: perspective(900px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y));
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.25s ease;
+  will-change: transform;
+}
+
+.chroma-glow-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+.chroma-glow-card::before,
+.chroma-glow-card > .edge-light {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  transition: opacity 0.35s ease;
+  z-index: 0;
+}
+
+.chroma-glow-card:not(:hover)::before,
+.chroma-glow-card:not(:hover) > .edge-light {
+  opacity: 0;
+  transition: opacity 0.55s ease;
+}
+
+.chroma-glow-card::before {
+  border: 1.5px solid transparent;
+  background:
+    linear-gradient(var(--surface) 0 100%) padding-box,
+    radial-gradient(at 80% 55%, #a855f7 0px, transparent 55%) border-box,
+    radial-gradient(at 15% 15%, #38bdf8 0px, transparent 55%) border-box,
+    linear-gradient(135deg, #4f46e5, #0ea5e9, #ec4899) border-box;
+  opacity: clamp(0, calc((var(--edge-proximity) - var(--color-sensitivity)) / (100 - var(--color-sensitivity))), 1);
+  mask-image: conic-gradient(
+    from var(--cursor-angle) at center,
+    black calc(var(--cone-spread) * 1%),
+    transparent calc((var(--cone-spread) + 18) * 1%),
+    transparent calc((100 - var(--cone-spread) - 18) * 1%),
+    black calc((100 - var(--cone-spread)) * 1%)
+  );
+}
+
+.chroma-glow-card::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 1;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+  background: radial-gradient(
+    240px circle at var(--mouse-x) var(--mouse-y),
+    rgba(79, 70, 229, 0.11),
+    rgba(14, 165, 233, 0.06) 45%,
+    transparent 75%
+  );
+}
+
+.chroma-glow-card:hover::after {
+  opacity: 1;
+}
+
+.chroma-glow-card > .edge-light {
+  inset: calc(var(--glow-padding) * -1);
+  z-index: 2;
+  mask-image: conic-gradient(
+    from var(--cursor-angle) at center,
+    black 4%,
+    transparent 16%,
+    transparent 84%,
+    black 96%
+  );
+  opacity: clamp(0, calc((var(--edge-proximity) - var(--edge-sensitivity)) / (100 - var(--edge-sensitivity))), 0.8);
+}
+
+.chroma-glow-card > .edge-light::before {
+  content: "";
+  position: absolute;
+  inset: var(--glow-padding);
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1px var(--glow-color),
+    0 0 14px 1px var(--glow-color-soft),
+    0 0 24px 2px rgba(79, 70, 229, 0.14);
+}

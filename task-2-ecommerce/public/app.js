@@ -1,3 +1,5 @@
+import { initChromaGlow, initMagneticButtons, initSplashCursor } from './effects.js?v=3';
+
 const state = {
   user: null,
   products: [],
@@ -148,6 +150,7 @@ function renderCategoryPills(activeCategory) {
     `
     )
     .join('');
+  initMagneticButtons('#category-pills .cat-pill', { strength: 0.16 });
 }
 
 function stockBadge(stock) {
@@ -186,6 +189,9 @@ function renderProducts() {
     `
     )
     .join('');
+
+  initChromaGlow('#products-grid .product-card', { maxTilt: 4.5 });
+  initMagneticButtons('#products-grid .add-cart-btn', { strength: 0.2 });
 }
 
 function openQuickView(productId) {
@@ -228,6 +234,10 @@ async function addToCart(productId, quantity = 1) {
   });
   state.checkoutIdemKey = null;
   renderCart();
+  const badge = document.getElementById('cart-count');
+  badge.classList.remove('pop');
+  void badge.offsetWidth;
+  badge.classList.add('pop');
   showToast('Added item to cart.');
 }
 
@@ -310,6 +320,7 @@ async function loadOrders() {
     `
     )
     .join('');
+  initChromaGlow('#orders-list .order-card', { maxTilt: 2.5 });
 }
 
 async function loadAdminDashboard() {
@@ -397,6 +408,8 @@ async function loadAdminDashboard() {
         )
         .join('')
     : `<p class="empty-msg">No audit events recorded yet.</p>`;
+
+  initChromaGlow('#admin-kpis .kpi-card', { maxTilt: 4 });
 }
 
 function switchView(view) {
@@ -759,6 +772,8 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
+  initSplashCursor(document.getElementById('splash-cursor-canvas'));
+  initMagneticButtons('.topbar .btn, .nav-tabs .tab-btn', { strength: 0.16 });
   try {
     const { user } = await api('/api/auth/me');
     setUser(user);
