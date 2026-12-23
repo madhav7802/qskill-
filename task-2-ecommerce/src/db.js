@@ -3,6 +3,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashPassword } from './auth.js';
 
+function ensureColumn(db, tableName, columnName, columnDef) {
+  const cols = db.prepare(`PRAGMA table_info(${tableName})`).all().map((c) => c.name);
+  if (!cols.includes(columnName)) {
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${columnDef};`);
+  }
+}
+
 export function createDatabase(dbPath) {
   if (dbPath !== ':memory:') {
     fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -16,7 +23,21 @@ export function createDatabase(dbPath) {
       name TEXT NOT NULL,
       email TEXT NOT NULL UNIQUE,
       password_hash TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT 'customer' CHECK (role IN ('customer', 'admin')),
+      role TEXT NOT NULL DEFAULT 'customer' CHECK (role IN ('customer', 'staff', 'admin')),
+      mfa_enabled INTEGER NOT NULL DEFAULT 0,
+      mfa_secret_enc TEXT,
+      failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+      locked_until TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS refresh_tokens (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      family_id TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      expires_at TEXT NOT NULL,
+      revoked_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -42,11 +63,14 @@ export function createDatabase(dbPath) {
     CREATE TABLE IF NOT EXISTS orders (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      payment_intent_id TEXT,
+      idempotency_key TEXT,
       shipping_name TEXT NOT NULL,
       shipping_address TEXT NOT NULL,
       shipping_city TEXT NOT NULL,
       total_amount REAL NOT NULL CHECK (total_amount >= 0),
-      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'shipped', 'delivered', 'cancelled')),
+      status TEXT NOT NULL DEFAULT 'pending',
+      paid_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -58,6 +82,38 @@ export function createDatabase(dbPath) {
       unit_price REAL NOT NULL,
       quantity INTEGER NOT NULL CHECK (quantity > 0)
     );
+
+    CREATE TABLE IF NOT EXISTS webhook_events (
+      provider_event_id TEXT PRIMARY KEY,
+      event_type TEXT NOT NULL,
+      processed_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      event_type TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'info' CHECK (severity IN ('info', 'warning', 'critical')),
+      ip_address TEXT,
+      details TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+  `);
+
+  // Non-destructive column migrations for pre-existing local SQLite databases
+  ensureColumn(db, 'users', 'mfa_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'mfa_secret_enc', 'TEXT');
+  ensureColumn(db, 'users', 'failed_login_attempts', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'users', 'locked_until', 'TEXT');
+
+  ensureColumn(db, 'orders', 'payment_intent_id', 'TEXT');
+  ensureColumn(db, 'orders', 'idempotency_key', 'TEXT');
+  ensureColumn(db, 'orders', 'paid_at', 'TEXT');
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_user_idempotency
+    ON orders(user_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
   `);
 
   seedInitialData(db);

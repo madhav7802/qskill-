@@ -3,8 +3,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { hashPassword, signToken, verifyPassword, verifyToken } from './auth.js';
-import { createRateLimiter, SECURITY_HEADERS } from './security.js';
+import {
+  decryptSensitive,
+  encryptSensitive,
+  generateRefreshToken,
+  generateTotpSecret,
+  hashPassword,
+  hashRefreshToken,
+  signToken,
+  verifyPassword,
+  verifyToken,
+  verifyTotpCode,
+} from './auth.js';
+import {
+  checkCsrfOrigin,
+  createRateLimiter,
+  isHttpsRequest,
+  parseCookies,
+  SECURITY_HEADERS,
+  serializeCookie,
+  verifyWebhookSignature,
+} from './security.js';
 import {
   ORDER_STATUSES,
   validateLogin,
@@ -15,6 +34,7 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const MAX_FAILED_LOGINS = 5;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -25,11 +45,12 @@ const MIME_TYPES = {
 };
 
 class HttpError extends Error {
-  constructor(status, message, details = null, headers = null) {
+  constructor(status, message, details = null, headers = null, extraBody = null) {
     super(message);
     this.status = status;
     this.details = details;
     this.headers = headers;
+    this.extraBody = extraBody;
   }
 }
 
@@ -43,7 +64,20 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(JSON.stringify(data));
 }
 
-async function readJsonBody(req) {
+function stripDangerousKeys(value) {
+  if (Array.isArray(value)) return value.map(stripDangerousKeys);
+  if (typeof value === 'object' && value !== null) {
+    const clean = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      clean[k] = stripDangerousKeys(v);
+    }
+    return clean;
+  }
+  return value;
+}
+
+async function readRawBody(req) {
   const chunks = [];
   let total = 0;
   for await (const chunk of req) {
@@ -53,14 +87,19 @@ async function readJsonBody(req) {
     }
     chunks.push(chunk);
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim();
+  return Buffer.concat(chunks);
+}
+
+async function readJsonBody(req) {
+  const rawBuf = await readRawBody(req);
+  const raw = rawBuf.toString('utf8').trim();
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
       throw new HttpError(400, 'JSON payload must be an object.');
     }
-    return parsed;
+    return stripDangerousKeys(parsed);
   } catch (err) {
     if (err instanceof HttpError) throw err;
     throw new HttpError(400, 'Invalid JSON payload.');
@@ -118,7 +157,7 @@ function serveStatic(req, res, pathname) {
     res.writeHead(200, {
       ...SECURITY_HEADERS,
       'Content-Type': MIME_TYPES[ext] || 'application/octet-stream',
-      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+      'Cache-Control': 'no-store',
     });
     if (method === 'HEAD') {
       res.end();
@@ -155,28 +194,71 @@ function attachOrderItems(db, orders) {
 
 export function createApp(db, options = {}) {
   const jwtSecret = options.jwtSecret || crypto.randomBytes(32).toString('hex');
+  const webhookSecret = options.webhookSecret || crypto.randomBytes(32).toString('hex');
+  const mfaEncryptionKey = options.mfaEncryptionKey || jwtSecret;
   const authLimiter = createRateLimiter({
     windowMs: options.authWindowMs ?? 60_000,
     max: options.authRateLimitMax ?? 25,
   });
 
+  function writeAuditLog({ actorUserId = null, eventType, severity = 'info', ipAddress = null, details = {} }) {
+    db.prepare(
+      'INSERT INTO audit_logs (actor_user_id, event_type, severity, ip_address, details) VALUES (?, ?, ?, ?, ?)'
+    ).run(actorUserId, eventType, severity, ipAddress, JSON.stringify(details));
+  }
+
+  function issueSessionCookies(req, user, existingFamilyId = null) {
+    const accessToken = signToken({ userId: user.id, role: user.role }, jwtSecret, 60 * 15);
+    const refreshRaw = generateRefreshToken();
+    const familyId = existingFamilyId || crypto.randomUUID();
+    const refreshHash = hashRefreshToken(refreshRaw);
+
+    db.prepare(
+      `INSERT INTO refresh_tokens (user_id, family_id, token_hash, expires_at)
+       VALUES (?, ?, ?, datetime('now', '+7 days'))`
+    ).run(user.id, familyId, refreshHash);
+
+    const secure = isHttpsRequest(req);
+    const cookies = [
+      serializeCookie('nm_access', accessToken, { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: 900 }),
+      serializeCookie('nm_refresh', refreshRaw, {
+        httpOnly: true,
+        secure,
+        sameSite: 'Lax',
+        path: '/api/auth',
+        maxAge: 604800,
+      }),
+    ];
+    return { accessToken, refreshRaw, cookies };
+  }
+
+  function clearSessionCookies(req) {
+    const secure = isHttpsRequest(req);
+    return [
+      serializeCookie('nm_access', '', { httpOnly: true, secure, sameSite: 'Lax', path: '/', maxAge: 0 }),
+      serializeCookie('nm_refresh', '', { httpOnly: true, secure, sameSite: 'Lax', path: '/api/auth', maxAge: 0 }),
+    ];
+  }
+
   function getAuthenticatedUser(req) {
     const authHeader = req.headers.authorization || '';
-    if (!authHeader.startsWith('Bearer ')) {
+    const cookies = parseCookies(req);
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : cookies.nm_access;
+
+    if (!token) {
       throw new HttpError(401, 'Authentication required.');
     }
-    const token = authHeader.slice(7).trim();
     const payload = verifyToken(token, jwtSecret);
     if (!payload?.userId) {
       throw new HttpError(401, 'Invalid or expired token.');
     }
     const user = db
-      .prepare('SELECT id, name, email, role, created_at FROM users WHERE id = ?')
+      .prepare('SELECT id, name, email, role, mfa_enabled, created_at FROM users WHERE id = ?')
       .get(payload.userId);
     if (!user) {
       throw new HttpError(401, 'User account not found.');
     }
-    return user;
+    return { ...user, mfa_enabled: Boolean(user.mfa_enabled) };
   }
 
   function requireAdmin(req) {
@@ -205,8 +287,16 @@ export function createApp(db, options = {}) {
     }
 
     try {
+      // CSRF origin check on all API mutations except cryptographic webhooks
+      if (pathname !== '/api/webhooks/payment') {
+        const csrf = checkCsrfOrigin(req);
+        if (!csrf.ok) {
+          throw new HttpError(403, csrf.reason);
+        }
+      }
+
       // Rate limit auth endpoints
-      if (method === 'POST' && (pathname === '/api/auth/login' || pathname === '/api/auth/register')) {
+      if (method === 'POST' && ['/api/auth/login', '/api/auth/register', '/api/auth/refresh'].includes(pathname)) {
         const limit = authLimiter(`${pathname}:${getClientIp(req)}`);
         if (!limit.allowed) {
           throw new HttpError(
@@ -230,11 +320,18 @@ export function createApp(db, options = {}) {
           .prepare('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)')
           .run(data.name, data.email, hashPassword(data.password), 'customer');
 
-        const user = db
-          .prepare('SELECT id, name, email, role, created_at FROM users WHERE id = ?')
+        const row = db
+          .prepare('SELECT id, name, email, role, mfa_enabled, created_at FROM users WHERE id = ?')
           .get(result.lastInsertRowid);
-        const token = signToken({ userId: user.id, role: user.role }, jwtSecret);
-        sendJson(res, 201, { user, token });
+        const user = { ...row, mfa_enabled: Boolean(row.mfa_enabled) };
+        const session = issueSessionCookies(req, user);
+        writeAuditLog({
+          actorUserId: user.id,
+          eventType: 'auth.register',
+          ipAddress: getClientIp(req),
+          details: { email: user.email },
+        });
+        sendJson(res, 201, { user, token: session.accessToken }, { 'Set-Cookie': session.cookies });
         return;
       }
 
@@ -244,19 +341,184 @@ export function createApp(db, options = {}) {
         if (!valid) throw new HttpError(400, 'Validation failed.', errors);
 
         const row = db.prepare('SELECT * FROM users WHERE email = ?').get(data.email);
+        if (row?.locked_until && new Date(row.locked_until + 'Z').getTime() > Date.now()) {
+          writeAuditLog({
+            actorUserId: row.id,
+            eventType: 'auth.login_blocked_locked',
+            severity: 'warning',
+            ipAddress: getClientIp(req),
+            details: { email: data.email },
+          });
+          throw new HttpError(423, 'Account temporarily locked due to repeated failed attempts. Try again in 5 minutes.');
+        }
+
         if (!row || !verifyPassword(data.password, row.password_hash)) {
+          if (row) {
+            const nextFails = (row.failed_login_attempts || 0) + 1;
+            const shouldLock = nextFails >= MAX_FAILED_LOGINS;
+            db.prepare(
+              `UPDATE users
+               SET failed_login_attempts = ?,
+                   locked_until = CASE WHEN ? THEN datetime('now', '+5 minutes') ELSE NULL END
+               WHERE id = ?`
+            ).run(nextFails, shouldLock ? 1 : 0, row.id);
+            writeAuditLog({
+              actorUserId: row.id,
+              eventType: shouldLock ? 'auth.account_locked' : 'auth.login_failed',
+              severity: 'warning',
+              ipAddress: getClientIp(req),
+              details: { email: data.email, attempts: nextFails },
+            });
+          } else {
+            writeAuditLog({
+              eventType: 'auth.login_failed',
+              severity: 'warning',
+              ipAddress: getClientIp(req),
+              details: { email: data.email },
+            });
+          }
           throw new HttpError(401, 'Invalid email or password.');
         }
 
-        const user = { id: row.id, name: row.name, email: row.email, role: row.role, created_at: row.created_at };
-        const token = signToken({ userId: user.id, role: user.role }, jwtSecret);
-        sendJson(res, 200, { user, token });
+        if (row.mfa_enabled) {
+          const mfaSecret = decryptSensitive(row.mfa_secret_enc, mfaEncryptionKey);
+          if (!data.totpCode) {
+            throw new HttpError(401, '6-digit MFA authenticator code required.', null, null, { mfaRequired: true });
+          }
+          if (!mfaSecret || !verifyTotpCode(mfaSecret, data.totpCode)) {
+            writeAuditLog({
+              actorUserId: row.id,
+              eventType: 'auth.mfa_failed',
+              severity: 'warning',
+              ipAddress: getClientIp(req),
+            });
+            throw new HttpError(401, 'Invalid MFA verification code.', null, null, { mfaRequired: true });
+          }
+        }
+
+        db.prepare('UPDATE users SET failed_login_attempts = 0, locked_until = NULL WHERE id = ?').run(row.id);
+
+        const user = {
+          id: row.id,
+          name: row.name,
+          email: row.email,
+          role: row.role,
+          mfa_enabled: Boolean(row.mfa_enabled),
+          created_at: row.created_at,
+        };
+        const session = issueSessionCookies(req, user);
+        writeAuditLog({
+          actorUserId: user.id,
+          eventType: 'auth.login_success',
+          ipAddress: getClientIp(req),
+          details: { role: user.role, mfa: user.mfa_enabled },
+        });
+        sendJson(res, 200, { user, token: session.accessToken }, { 'Set-Cookie': session.cookies });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/refresh') {
+        const cookies = parseCookies(req);
+        const presented = cookies.nm_refresh;
+        if (!presented) throw new HttpError(401, 'Missing refresh token.');
+
+        const presentedHash = hashRefreshToken(presented);
+        const tokenRow = db.prepare('SELECT * FROM refresh_tokens WHERE token_hash = ?').get(presentedHash);
+        if (!tokenRow) {
+          throw new HttpError(401, 'Invalid refresh token.');
+        }
+
+        const isExpired = new Date(tokenRow.expires_at + 'Z').getTime() <= Date.now();
+        if (tokenRow.revoked_at || isExpired) {
+          // Replay / reuse detected -> revoke entire token family
+          db.prepare("UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, datetime('now')) WHERE family_id = ?").run(
+            tokenRow.family_id
+          );
+          writeAuditLog({
+            actorUserId: tokenRow.user_id,
+            eventType: 'auth.refresh_reuse_detected',
+            severity: 'critical',
+            ipAddress: getClientIp(req),
+            details: { familyId: tokenRow.family_id },
+          });
+          sendJson(res, 401, { error: 'Session revoked due to refresh token reuse.' }, { 'Set-Cookie': clearSessionCookies(req) });
+          return;
+        }
+
+        db.prepare("UPDATE refresh_tokens SET revoked_at = datetime('now') WHERE id = ?").run(tokenRow.id);
+        const row = db
+          .prepare('SELECT id, name, email, role, mfa_enabled, created_at FROM users WHERE id = ?')
+          .get(tokenRow.user_id);
+        if (!row) throw new HttpError(401, 'User account not found.');
+
+        const user = { ...row, mfa_enabled: Boolean(row.mfa_enabled) };
+        const session = issueSessionCookies(req, user, tokenRow.family_id);
+        sendJson(res, 200, { user, token: session.accessToken }, { 'Set-Cookie': session.cookies });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        const cookies = parseCookies(req);
+        if (cookies.nm_refresh) {
+          const hash = hashRefreshToken(cookies.nm_refresh);
+          const row = db.prepare('SELECT family_id FROM refresh_tokens WHERE token_hash = ?').get(hash);
+          if (row) {
+            db.prepare("UPDATE refresh_tokens SET revoked_at = COALESCE(revoked_at, datetime('now')) WHERE family_id = ?").run(
+              row.family_id
+            );
+          }
+        }
+        sendJson(res, 200, { loggedOut: true }, { 'Set-Cookie': clearSessionCookies(req) });
         return;
       }
 
       if (method === 'GET' && pathname === '/api/auth/me') {
         const user = getAuthenticatedUser(req);
         sendJson(res, 200, { user });
+        return;
+      }
+
+      // MFA Setup / Enable / Disable
+      if (method === 'POST' && pathname === '/api/auth/mfa/setup') {
+        const user = getAuthenticatedUser(req);
+        const secret = generateTotpSecret();
+        const encrypted = encryptSensitive(secret, mfaEncryptionKey);
+        db.prepare('UPDATE users SET mfa_secret_enc = ?, mfa_enabled = 0 WHERE id = ?').run(encrypted, user.id);
+        const otpauthUrl = `otpauth://totp/NovaMart:${encodeURIComponent(user.email)}?secret=${secret}&issuer=NovaMart`;
+        sendJson(res, 200, { secret, otpauthUrl });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/mfa/enable') {
+        const user = getAuthenticatedUser(req);
+        const body = await readJsonBody(req);
+        const row = db.prepare('SELECT mfa_secret_enc FROM users WHERE id = ?').get(user.id);
+        const secret = decryptSensitive(row?.mfa_secret_enc, mfaEncryptionKey);
+        if (!secret) throw new HttpError(400, 'Initialize MFA setup first.');
+        if (!verifyTotpCode(secret, body.code)) throw new HttpError(400, 'Invalid 6-digit TOTP verification code.');
+
+        db.prepare('UPDATE users SET mfa_enabled = 1 WHERE id = ?').run(user.id);
+        writeAuditLog({ actorUserId: user.id, eventType: 'auth.mfa_enabled', ipAddress: getClientIp(req) });
+        sendJson(res, 200, { mfa_enabled: true });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/mfa/disable') {
+        const user = getAuthenticatedUser(req);
+        const body = await readJsonBody(req);
+        const row = db.prepare('SELECT password_hash, mfa_enabled FROM users WHERE id = ?').get(user.id);
+        if (!row?.mfa_enabled) throw new HttpError(400, 'MFA is not enabled.');
+        if (!verifyPassword(String(body.password || ''), row.password_hash)) {
+          throw new HttpError(401, 'Current password is required to disable MFA.');
+        }
+        db.prepare('UPDATE users SET mfa_enabled = 0, mfa_secret_enc = NULL WHERE id = ?').run(user.id);
+        writeAuditLog({
+          actorUserId: user.id,
+          eventType: 'auth.mfa_disabled',
+          severity: 'warning',
+          ipAddress: getClientIp(req),
+        });
+        sendJson(res, 200, { mfa_enabled: false });
         return;
       }
 
@@ -321,7 +583,7 @@ export function createApp(db, options = {}) {
           return;
         }
         if (method === 'PUT') {
-          requireAdmin(req);
+          const admin = requireAdmin(req);
           const existing = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
           if (!existing) throw new HttpError(404, 'Product not found.');
           const body = await readJsonBody(req);
@@ -332,20 +594,33 @@ export function createApp(db, options = {}) {
             'UPDATE products SET name = ?, description = ?, category = ?, price = ?, stock = ?, icon_key = ? WHERE id = ?'
           ).run(data.name, data.description, data.category, data.price, data.stock, data.icon_key, productId);
           const product = db.prepare('SELECT * FROM products WHERE id = ?').get(productId);
+          writeAuditLog({
+            actorUserId: admin.id,
+            eventType: 'product.updated',
+            ipAddress: getClientIp(req),
+            details: { productId },
+          });
           sendJson(res, 200, { product });
           return;
         }
         if (method === 'DELETE') {
-          requireAdmin(req);
+          const admin = requireAdmin(req);
           const info = db.prepare('DELETE FROM products WHERE id = ?').run(productId);
           if (info.changes === 0) throw new HttpError(404, 'Product not found.');
+          writeAuditLog({
+            actorUserId: admin.id,
+            eventType: 'product.deleted',
+            severity: 'warning',
+            ipAddress: getClientIp(req),
+            details: { productId },
+          });
           sendJson(res, 200, { deleted: true });
           return;
         }
       }
 
       if (method === 'POST' && pathname === '/api/products') {
-        requireAdmin(req);
+        const admin = requireAdmin(req);
         const body = await readJsonBody(req);
         const { valid, errors, data } = validateProduct(body);
         if (!valid) throw new HttpError(400, 'Validation failed.', errors);
@@ -356,6 +631,12 @@ export function createApp(db, options = {}) {
           )
           .run(data.name, data.description, data.category, data.price, data.stock, data.icon_key);
         const product = db.prepare('SELECT * FROM products WHERE id = ?').get(result.lastInsertRowid);
+        writeAuditLog({
+          actorUserId: admin.id,
+          eventType: 'product.created',
+          ipAddress: getClientIp(req),
+          details: { productId: product.id },
+        });
         sendJson(res, 201, { product });
         return;
       }
@@ -448,7 +729,7 @@ export function createApp(db, options = {}) {
         }
       }
 
-      // Orders routes
+      // Orders & Idempotent Checkout
       if (method === 'GET' && pathname === '/api/orders') {
         const user = getAuthenticatedUser(req);
         const rows = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC').all(user.id);
@@ -458,6 +739,23 @@ export function createApp(db, options = {}) {
 
       if (method === 'POST' && pathname === '/api/orders') {
         const user = getAuthenticatedUser(req);
+        const rawIdemKey = req.headers['idempotency-key'];
+        let idempotencyKey = null;
+        if (rawIdemKey !== undefined) {
+          idempotencyKey = String(rawIdemKey).trim();
+          if (!/^[a-zA-Z0-9_-]{16,64}$/.test(idempotencyKey)) {
+            throw new HttpError(400, 'Invalid Idempotency-Key header format.');
+          }
+          const existingOrder = db
+            .prepare('SELECT * FROM orders WHERE user_id = ? AND idempotency_key = ?')
+            .get(user.id, idempotencyKey);
+          if (existingOrder) {
+            const [order] = attachOrderItems(db, [existingOrder]);
+            sendJson(res, 200, { order, idempotentReplay: true });
+            return;
+          }
+        }
+
         const body = await readJsonBody(req);
         const { valid, errors, data } = validateOrder(body);
         if (!valid) throw new HttpError(400, 'Validation failed.', errors);
@@ -467,6 +765,7 @@ export function createApp(db, options = {}) {
           throw new HttpError(400, 'Your shopping cart is empty.');
         }
 
+        const paymentIntentId = `pi_tok_${crypto.randomBytes(12).toString('hex')}`;
         let createdOrderId;
         db.exec('BEGIN IMMEDIATE;');
         try {
@@ -482,9 +781,20 @@ export function createApp(db, options = {}) {
 
           const orderResult = db
             .prepare(
-              'INSERT INTO orders (user_id, shipping_name, shipping_address, shipping_city, total_amount, status) VALUES (?, ?, ?, ?, ?, ?)'
+              `INSERT INTO orders
+               (user_id, payment_intent_id, idempotency_key, shipping_name, shipping_address, shipping_city, total_amount, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
             )
-            .run(user.id, data.shipping_name, data.shipping_address, data.shipping_city, totalAmount, 'pending');
+            .run(
+              user.id,
+              paymentIntentId,
+              idempotencyKey,
+              data.shipping_name,
+              data.shipping_address,
+              data.shipping_city,
+              totalAmount,
+              'awaiting_payment'
+            );
           createdOrderId = orderResult.lastInsertRowid;
 
           const insertOrderItem = db.prepare(
@@ -505,12 +815,89 @@ export function createApp(db, options = {}) {
         }
 
         const orderRow = db.prepare('SELECT * FROM orders WHERE id = ?').get(createdOrderId);
+        writeAuditLog({
+          actorUserId: user.id,
+          eventType: 'order.created',
+          ipAddress: getClientIp(req),
+          details: { orderId: orderRow.id, paymentIntentId, totalAmount: orderRow.total_amount },
+        });
         const [order] = attachOrderItems(db, [orderRow]);
         sendJson(res, 201, { order });
         return;
       }
 
-      // Admin order management & metrics
+      // Cryptographic Payment Webhook (PCI DSS SAQ-A callback)
+      if (method === 'POST' && pathname === '/api/webhooks/payment') {
+        const rawBuf = await readRawBody(req);
+        const signature = req.headers['x-webhook-signature'];
+        if (!verifyWebhookSignature(rawBuf, signature, webhookSecret)) {
+          writeAuditLog({
+            eventType: 'payment.webhook_invalid_signature',
+            severity: 'critical',
+            ipAddress: getClientIp(req),
+          });
+          throw new HttpError(400, 'Invalid webhook signature.');
+        }
+
+        let event;
+        try {
+          event = stripDangerousKeys(JSON.parse(rawBuf.toString('utf8')));
+        } catch {
+          throw new HttpError(400, 'Invalid webhook JSON.');
+        }
+
+        const eventId = String(event?.id || '');
+        const eventType = String(event?.type || '');
+        const paymentIntentId = String(event?.data?.payment_intent_id || '');
+        const amountCents = Number(event?.data?.amount_received_cents);
+
+        if (!eventId || !eventType || !paymentIntentId) {
+          throw new HttpError(400, 'Incomplete webhook event payload.');
+        }
+
+        db.exec('BEGIN IMMEDIATE;');
+        try {
+          const dedup = db
+            .prepare('INSERT OR IGNORE INTO webhook_events (provider_event_id, event_type) VALUES (?, ?)')
+            .run(eventId, eventType);
+
+          if (dedup.changes === 0) {
+            db.exec('COMMIT;');
+            sendJson(res, 200, { received: true, duplicate: true });
+            return;
+          }
+
+          if (eventType === 'payment_intent.succeeded') {
+            const order = db.prepare('SELECT * FROM orders WHERE payment_intent_id = ?').get(paymentIntentId);
+            if (!order || Math.round(order.total_amount * 100) !== amountCents) {
+              writeAuditLog({
+                actorUserId: order?.user_id || null,
+                eventType: 'payment.amount_mismatch',
+                severity: 'critical',
+                ipAddress: getClientIp(req),
+                details: { paymentIntentId, expectedCents: order ? Math.round(order.total_amount * 100) : null, amountCents },
+              });
+            } else {
+              db.prepare("UPDATE orders SET status = 'paid', paid_at = datetime('now') WHERE id = ?").run(order.id);
+              writeAuditLog({
+                actorUserId: order.user_id,
+                eventType: 'payment.webhook_verified',
+                ipAddress: getClientIp(req),
+                details: { orderId: order.id, paymentIntentId, amountCents },
+              });
+            }
+          }
+
+          db.exec('COMMIT;');
+          sendJson(res, 200, { received: true });
+          return;
+        } catch (err) {
+          db.exec('ROLLBACK;');
+          throw err;
+        }
+      }
+
+      // Admin order management, metrics & security audit logs
       if (method === 'GET' && pathname === '/api/admin/orders') {
         requireAdmin(req);
         const rows = db
@@ -535,7 +922,7 @@ export function createApp(db, options = {}) {
           summary: {
             totalRevenue: Math.round(totalRevenue * 100) / 100,
             totalOrders: rows.length,
-            pendingOrders: byStatus.pending,
+            pendingOrders: (byStatus.pending || 0) + (byStatus.awaiting_payment || 0),
             lowStockCount,
             byStatus,
           },
@@ -543,9 +930,24 @@ export function createApp(db, options = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/admin/audit-logs') {
+        requireAdmin(req);
+        const logs = db
+          .prepare(
+            `SELECT a.*, u.email AS actor_email
+             FROM audit_logs a
+             LEFT JOIN users u ON u.id = a.actor_user_id
+             ORDER BY a.id DESC
+             LIMIT 50`
+          )
+          .all();
+        sendJson(res, 200, { logs });
+        return;
+      }
+
       const adminOrderMatch = pathname.match(/^\/api\/admin\/orders\/(\d+)$/);
       if (method === 'PATCH' && adminOrderMatch) {
-        requireAdmin(req);
+        const admin = requireAdmin(req);
         const orderId = Number(adminOrderMatch[1]);
         const body = await readJsonBody(req);
         const status = String(body.status ?? '').trim();
@@ -554,6 +956,12 @@ export function createApp(db, options = {}) {
         }
         const info = db.prepare('UPDATE orders SET status = ? WHERE id = ?').run(status, orderId);
         if (info.changes === 0) throw new HttpError(404, 'Order not found.');
+        writeAuditLog({
+          actorUserId: admin.id,
+          eventType: 'order.status_updated',
+          ipAddress: getClientIp(req),
+          details: { orderId, status },
+        });
         const row = db.prepare('SELECT * FROM orders WHERE id = ?').get(orderId);
         const [order] = attachOrderItems(db, [row]);
         sendJson(res, 200, { order });
@@ -566,7 +974,11 @@ export function createApp(db, options = {}) {
         sendJson(
           res,
           err.status,
-          { error: err.message, ...(err.details ? { details: err.details } : {}) },
+          {
+            error: err.message,
+            ...(err.details ? { details: err.details } : {}),
+            ...(err.extraBody || {}),
+          },
           err.headers || {}
         );
         return;

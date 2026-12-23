@@ -391,6 +391,29 @@ input, select, textarea {
 .empty-msg { text-align: center; padding: 2.5rem; color: var(--muted); }
 .demo-box { border-top: 1px solid var(--border); padding-top: 0.75rem; display: grid; gap: 0.5rem; }
 
+.code-box {
+  display: block;
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88rem;
+  word-break: break-all;
+}
+
+.sev-badge {
+  font-size: 0.72rem;
+  padding: 0.18rem 0.5rem;
+  border-radius: 999px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.sev-info { background: var(--primary-soft); color: var(--primary); }
+.sev-warning { background: rgba(217, 119, 6, 0.15); color: var(--warn); }
+.sev-critical { background: rgba(220, 38, 38, 0.15); color: var(--danger); }
+
 @media (max-width: 900px) {
   .toolbar { grid-template-columns: 1fr 1fr; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

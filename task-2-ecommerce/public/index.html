@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>NovaMart — Full Stack E-Commerce</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=2" />
 </head>
 <body>
   <header class="topbar">
@@ -16,6 +16,7 @@
         <button type="button" class="tab-btn hidden" id="admin-tab-btn" data-view="admin">Admin Panel</button>
       </nav>
       <div class="topbar-actions">
+        <button type="button" id="mfa-open-btn" class="btn btn-outline btn-sm hidden">2FA Security</button>
         <button type="button" id="cart-open-btn" class="btn btn-outline">
           Cart <span id="cart-count" class="badge-count">0</span>
         </button>
@@ -54,7 +55,7 @@
     <section id="view-orders" class="hidden">
       <div class="section-head">
         <h1>Order History</h1>
-        <p class="muted">Track your submitted orders and line items.</p>
+        <p class="muted">Track your tokenized orders, payment references, and line items.</p>
       </div>
       <div id="orders-list" class="orders-list"></div>
     </section>
@@ -123,6 +124,11 @@
         <h2>Customer Orders</h2>
         <div id="admin-orders-list" class="orders-list"></div>
       </div>
+
+      <div class="card mt-lg">
+        <h2>Security Audit Logs</h2>
+        <div id="admin-audit-list" class="orders-list"></div>
+      </div>
     </section>
   </main>
 
@@ -143,7 +149,7 @@
           <strong id="cart-subtotal">$0.00</strong>
         </div>
         <form id="checkout-form" class="stack-form" novalidate>
-          <h3>Checkout Details</h3>
+          <h3>Tokenized Checkout</h3>
           <div class="field">
             <input id="ship-name" placeholder="Recipient Full Name" required />
             <small class="field-error" id="err-ship-name"></small>
@@ -186,6 +192,10 @@
           <label for="auth-password">Password</label>
           <input id="auth-password" type="password" placeholder="Min 8 chars (letters + numbers)" required />
         </div>
+        <div class="field hidden" id="auth-mfa-field">
+          <label for="auth-totp">Authenticator Code (6 digits)</label>
+          <input id="auth-totp" inputmode="numeric" maxlength="6" placeholder="123456" />
+        </div>
         <button type="submit" class="btn btn-primary" id="auth-submit-btn">Sign In</button>
       </form>
       <div class="demo-box">
@@ -198,6 +208,34 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js"></script>
+  <!-- 2FA Security Modal -->
+  <div id="mfa-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mfa-title">
+    <div class="modal-card">
+      <div class="drawer-head">
+        <h2 id="mfa-title">Two-Factor Authentication (TOTP)</h2>
+        <button type="button" id="mfa-close-btn" class="btn btn-ghost" aria-label="Close 2FA modal">&times;</button>
+      </div>
+      <p id="mfa-status-text" class="muted"></p>
+      <div id="mfa-setup-area" class="stack-form hidden">
+        <div class="field">
+          <label>Authenticator Secret (Base32)</label>
+          <code id="mfa-secret-display" class="code-box"></code>
+        </div>
+        <form id="mfa-enable-form" class="stack-form">
+          <input id="mfa-verify-code" inputmode="numeric" maxlength="6" placeholder="Enter 6-digit code to enable" required />
+          <button type="submit" class="btn btn-primary">Verify &amp; Enable 2FA</button>
+        </form>
+      </div>
+      <div id="mfa-actions" class="stack-form">
+        <button type="button" id="mfa-start-btn" class="btn btn-primary">Set Up 2FA</button>
+        <form id="mfa-disable-form" class="stack-form hidden">
+          <input id="mfa-disable-password" type="password" placeholder="Current password to disable 2FA" required />
+          <button type="submit" class="btn btn-danger">Disable 2FA</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js?v=2"></script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-export const ORDER_STATUSES = ['pending', 'processing', 'shipped', 'delivered', 'cancelled'];
+export const ORDER_STATUSES = ['awaiting_payment', 'paid', 'pending', 'processing', 'shipped', 'delivered', 'cancelled'];
 export const PRODUCT_ICONS = ['keyboard', 'headphones', 'lamp', 'backpack', 'bottle', 'hub', 'mat', 'pouch', 'box'];
 
 export function validateRegister(body) {
@@ -22,11 +22,12 @@ export function validateLogin(body) {
   const errors = {};
   const email = String(body?.email ?? '').trim().toLowerCase();
   const password = String(body?.password ?? '');
+  const totpCode = body?.totp_code !== undefined ? String(body.totp_code).trim() : '';
 
   if (!EMAIL_RE.test(email)) errors.email = 'Valid email is required.';
   if (!password) errors.password = 'Password is required.';
 
-  return { valid: Object.keys(errors).length === 0, errors, data: { email, password } };
+  return { valid: Object.keys(errors).length === 0, errors, data: { email, password, totpCode } };
 }
 
 export function validateProduct(body) {

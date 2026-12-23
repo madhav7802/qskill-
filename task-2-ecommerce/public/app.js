@@ -1,5 +1,4 @@
 const state = {
-  token: localStorage.getItem('nm_token') || '',
   user: null,
   products: [],
   categories: [],
@@ -7,6 +6,7 @@ const state = {
   view: 'store',
   authMode: 'login',
   searchDebounce: null,
+  checkoutIdemKey: null,
 };
 
 const ICON_PATHS = {
@@ -43,41 +43,62 @@ function showToast(message, type = 'success') {
   toastTimer = setTimeout(() => el.classList.add('hidden'), 3200);
 }
 
-async function api(path, options = {}) {
+async function api(path, options = {}, retried = false) {
   const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, {
+    ...options,
+    credentials: 'same-origin',
+    headers,
+  });
   const data = await res.json().catch(() => ({}));
+
+  // Auto-refresh short-lived HttpOnly access cookie using rotating refresh token
+  if (res.status === 401 && !retried && !path.startsWith('/api/auth/')) {
+    const refreshRes = await fetch('/api/auth/refresh', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    if (refreshRes.ok) {
+      return api(path, options, true);
+    }
+  }
+
   if (!res.ok) {
     const detailText = data.details ? ` (${Object.values(data.details).join(' ')})` : '';
-    throw new Error((data.error || 'Request failed') + detailText);
+    const err = new Error((data.error || 'Request failed') + detailText);
+    err.data = data;
+    err.status = res.status;
+    throw err;
   }
   return data;
 }
 
-function setAuth(token, user) {
-  state.token = token || '';
+function setUser(user) {
   state.user = user || null;
-  if (token) localStorage.setItem('nm_token', token);
-  else localStorage.removeItem('nm_token');
   renderAuthControls();
 }
 
 function renderAuthControls() {
   const container = document.getElementById('auth-controls');
   const adminTab = document.getElementById('admin-tab-btn');
+  const mfaBtn = document.getElementById('mfa-open-btn');
   adminTab.classList.toggle('hidden', state.user?.role !== 'admin');
+  mfaBtn.classList.toggle('hidden', !state.user);
 
   if (!state.user) {
     container.innerHTML = `<button type="button" id="open-auth-btn" class="btn btn-primary">Sign In / Register</button>`;
     container.querySelector('#open-auth-btn').addEventListener('click', () => openAuthModal('login'));
   } else {
+    mfaBtn.textContent = state.user.mfa_enabled ? '2FA On' : 'Enable 2FA';
     container.innerHTML = `
       <span class="muted">${esc(state.user.name)} (${esc(state.user.role)})</span>
       <button type="button" id="logout-btn" class="btn btn-outline btn-sm">Logout</button>
     `;
-    container.querySelector('#logout-btn').addEventListener('click', () => {
-      setAuth('', null);
+    container.querySelector('#logout-btn').addEventListener('click', async () => {
+      await api('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
+      setUser(null);
       state.cart = { items: [], subtotal: 0, count: 0 };
       renderCart();
       switchView('store');
@@ -205,12 +226,13 @@ async function addToCart(productId, quantity = 1) {
     method: 'POST',
     body: JSON.stringify({ product_id: productId, quantity }),
   });
+  state.checkoutIdemKey = null;
   renderCart();
   showToast('Added item to cart.');
 }
 
 async function loadCart() {
-  if (!state.token) {
+  if (!state.user) {
     state.cart = { items: [], subtotal: 0, count: 0 };
     renderCart();
     return;
@@ -280,7 +302,7 @@ async function loadOrders() {
           <span class="pill">${esc(o.status.toUpperCase())}</span>
           <strong>$${Number(o.total_amount).toFixed(2)}</strong>
         </div>
-        <div class="muted">Ship to: ${esc(o.shipping_name)}, ${esc(o.shipping_address)}, ${esc(o.shipping_city)}</div>
+        <div class="muted">Ref: ${esc(o.payment_intent_id || 'N/A')} · Ship to: ${esc(o.shipping_name)}, ${esc(o.shipping_address)}, ${esc(o.shipping_city)}</div>
         <ul class="order-items-list">
           ${o.items.map((i) => `<li>${esc(i.product_name)} &times; ${i.quantity} ($${Number(i.unit_price).toFixed(2)})</li>`).join('')}
         </ul>
@@ -292,7 +314,11 @@ async function loadOrders() {
 
 async function loadAdminDashboard() {
   if (state.user?.role !== 'admin') return;
-  const [{ products }, { orders, summary }] = await Promise.all([api('/api/products'), api('/api/admin/orders')]);
+  const [{ products }, { orders, summary }, { logs }] = await Promise.all([
+    api('/api/products'),
+    api('/api/admin/orders'),
+    api('/api/admin/audit-logs'),
+  ]);
 
   const kpiEl = document.getElementById('admin-kpis');
   kpiEl.innerHTML = `
@@ -305,7 +331,7 @@ async function loadAdminDashboard() {
       <div class="kpi-value">${summary.totalOrders}</div>
     </div>
     <div class="kpi-card">
-      <div class="kpi-label">Pending Orders</div>
+      <div class="kpi-label">Pending / Awaiting Pay</div>
       <div class="kpi-value">${summary.pendingOrders}</div>
     </div>
     <div class="kpi-card">
@@ -332,7 +358,7 @@ async function loadAdminDashboard() {
     )
     .join('');
 
-  const statuses = ['pending', 'processing', 'shipped', 'delivered', 'cancelled'];
+  const statuses = ['awaiting_payment', 'paid', 'pending', 'processing', 'shipped', 'delivered', 'cancelled'];
   const ordList = document.getElementById('admin-orders-list');
   ordList.innerHTML = orders.length
     ? orders
@@ -344,7 +370,7 @@ async function loadAdminDashboard() {
             <strong>$${Number(o.total_amount).toFixed(2)}</strong>
           </div>
           <div class="order-head">
-            <span class="muted">${esc(o.shipping_address)}, ${esc(o.shipping_city)}</span>
+            <span class="muted">${esc(o.shipping_address)}, ${esc(o.shipping_city)} · ${esc(o.payment_intent_id || '')}</span>
             <select class="admin-order-status select-auto" data-id="${o.id}" aria-label="Order status">
               ${statuses.map((s) => `<option value="${s}" ${s === o.status ? 'selected' : ''}>${s}</option>`).join('')}
             </select>
@@ -354,6 +380,23 @@ async function loadAdminDashboard() {
         )
         .join('')
     : `<p class="empty-msg">No orders placed yet.</p>`;
+
+  const auditEl = document.getElementById('admin-audit-list');
+  auditEl.innerHTML = logs.length
+    ? logs
+        .map(
+          (l) => `
+        <article class="order-card">
+          <div class="order-head">
+            <strong>${esc(l.event_type)}</strong>
+            <span class="sev-badge sev-${esc(l.severity)}">${esc(l.severity)}</span>
+          </div>
+          <div class="muted">${esc(l.created_at)} · Actor: ${esc(l.actor_email || 'anonymous')} · ${esc(l.details)}</div>
+        </article>
+      `
+        )
+        .join('')
+    : `<p class="empty-msg">No audit events recorded yet.</p>`;
 }
 
 function switchView(view) {
@@ -374,6 +417,8 @@ function openAuthModal(mode = 'login') {
   document.getElementById('auth-title').textContent = mode === 'login' ? 'Sign In' : 'Create Account';
   document.getElementById('auth-submit-btn').textContent = mode === 'login' ? 'Sign In' : 'Register';
   document.getElementById('auth-name-field').classList.toggle('hidden', mode === 'login');
+  document.getElementById('auth-mfa-field').classList.add('hidden');
+  document.getElementById('auth-totp').value = '';
   document.querySelectorAll('[data-auth-mode]').forEach((b) => {
     b.classList.toggle('active', b.dataset.authMode === mode);
   });
@@ -381,6 +426,18 @@ function openAuthModal(mode = 'login') {
 
 function closeAuthModal() {
   document.getElementById('auth-modal').classList.add('hidden');
+}
+
+function openMfaModal() {
+  const modal = document.getElementById('mfa-modal');
+  const enabled = Boolean(state.user?.mfa_enabled);
+  document.getElementById('mfa-status-text').textContent = enabled
+    ? 'Two-factor authentication is currently active on your account.'
+    : 'Protect your account with a 6-digit TOTP authenticator code.';
+  document.getElementById('mfa-start-btn').classList.toggle('hidden', enabled);
+  document.getElementById('mfa-disable-form').classList.toggle('hidden', !enabled);
+  document.getElementById('mfa-setup-area').classList.add('hidden');
+  modal.classList.remove('hidden');
 }
 
 function bindEvents() {
@@ -477,9 +534,11 @@ function bindEvents() {
           method: 'PATCH',
           body: JSON.stringify({ quantity: Number(qtyBtn.dataset.qty) }),
         });
+        state.checkoutIdemKey = null;
         renderCart();
       } else if (remBtn) {
         state.cart = await api(`/api/cart/${remBtn.dataset.id}`, { method: 'DELETE' });
+        state.checkoutIdemKey = null;
         renderCart();
       }
     } catch (err) {
@@ -504,19 +563,25 @@ function bindEvents() {
     document.getElementById('err-ship-city').textContent = shipCity.length < 2 ? 'City & postal code is required.' : '';
     if (shipName.length < 2 || shipAddress.length < 5 || shipCity.length < 2) return;
 
+    if (!state.checkoutIdemKey) {
+      state.checkoutIdemKey = `idem_${crypto.randomUUID()}`;
+    }
+
     try {
       const { order } = await api('/api/orders', {
         method: 'POST',
+        headers: { 'Idempotency-Key': state.checkoutIdemKey },
         body: JSON.stringify({
           shipping_name: shipName,
           shipping_address: shipAddress,
           shipping_city: shipCity,
         }),
       });
+      state.checkoutIdemKey = null;
       e.target.reset();
       document.getElementById('cart-drawer').classList.add('hidden');
       await Promise.all([loadCart(), loadProducts()]);
-      showToast(`Order #${order.id} placed successfully.`);
+      showToast(`Order #${order.id} created (Ref: ${order.payment_intent_id}).`);
       switchView('orders');
     } catch (err) {
       showToast(err.message, 'error');
@@ -549,12 +614,66 @@ function bindEvents() {
       };
       if (state.authMode === 'register') {
         payload.name = document.getElementById('auth-name').value;
+      } else {
+        const totp = document.getElementById('auth-totp').value.trim();
+        if (totp) payload.totp_code = totp;
       }
       const data = await api(endpoint, { method: 'POST', body: JSON.stringify(payload) });
-      setAuth(data.token, data.user);
+      setUser(data.user);
       closeAuthModal();
       await loadCart();
       showToast(`Welcome, ${data.user.name}.`);
+    } catch (err) {
+      if (err.data?.mfaRequired) {
+        document.getElementById('auth-mfa-field').classList.remove('hidden');
+        document.getElementById('auth-totp').focus();
+      }
+      showToast(err.message, 'error');
+    }
+  });
+
+  // MFA Modal handlers
+  document.getElementById('mfa-open-btn').addEventListener('click', openMfaModal);
+  document.getElementById('mfa-close-btn').addEventListener('click', () => {
+    document.getElementById('mfa-modal').classList.add('hidden');
+  });
+
+  document.getElementById('mfa-start-btn').addEventListener('click', async () => {
+    try {
+      const { secret } = await api('/api/auth/mfa/setup', { method: 'POST', body: '{}' });
+      document.getElementById('mfa-secret-display').textContent = secret;
+      document.getElementById('mfa-setup-area').classList.remove('hidden');
+      document.getElementById('mfa-start-btn').classList.add('hidden');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('mfa-enable-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const code = document.getElementById('mfa-verify-code').value.trim();
+      await api('/api/auth/mfa/enable', { method: 'POST', body: JSON.stringify({ code }) });
+      state.user.mfa_enabled = true;
+      renderAuthControls();
+      e.target.reset();
+      document.getElementById('mfa-modal').classList.add('hidden');
+      showToast('Two-factor authentication enabled.');
+    } catch (err) {
+      showToast(err.message, 'error');
+    }
+  });
+
+  document.getElementById('mfa-disable-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const password = document.getElementById('mfa-disable-password').value;
+      await api('/api/auth/mfa/disable', { method: 'POST', body: JSON.stringify({ password }) });
+      state.user.mfa_enabled = false;
+      renderAuthControls();
+      e.target.reset();
+      document.getElementById('mfa-modal').classList.add('hidden');
+      showToast('Two-factor authentication disabled.');
     } catch (err) {
       showToast(err.message, 'error');
     }
@@ -640,15 +759,11 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
-  if (state.token) {
-    try {
-      const { user } = await api('/api/auth/me');
-      setAuth(state.token, user);
-    } catch {
-      setAuth('', null);
-    }
-  } else {
-    renderAuthControls();
+  try {
+    const { user } = await api('/api/auth/me');
+    setUser(user);
+  } catch {
+    setUser(null);
   }
   await Promise.all([loadProducts(), loadCart()]);
 }
