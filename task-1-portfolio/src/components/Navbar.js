@@ -11,7 +11,7 @@ const NAV_ITEMS = [
 export function renderNavbar(container, { theme, onToggleTheme }) {
   container.innerHTML = `
     <nav class="container nav-bar" aria-label="Primary navigation">
-      <a href="#about" class="brand">Aarav<span>.dev</span></a>
+      <a href="#about" class="brand">Ojasvi<span>.dev</span></a>
       <ul class="nav-links" id="nav-links">
         ${NAV_ITEMS.map((item) => `<li><a href="${item.href}">${escapeHtml(item.label)}</a></li>`).join('')}
       </ul>

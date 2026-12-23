@@ -175,7 +175,11 @@ function setupContactSection() {
       <li class="contact-item">
         <div>
           <strong>${escapeHtml(c.label)}</strong>
-          <span>${escapeHtml(c.value)}</span>
+          ${
+            c.href
+              ? `<a href="${escapeHtml(c.href)}" target="${c.href.startsWith('http') ? '_blank' : '_self'}" rel="${c.href.startsWith('http') ? 'noreferrer noopener' : ''}">${escapeHtml(c.value)}</a>`
+              : `<span>${escapeHtml(c.value)}</span>`
+          }
         </div>
         ${
           c.copyable

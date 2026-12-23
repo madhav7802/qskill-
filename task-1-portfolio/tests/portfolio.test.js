@@ -74,6 +74,10 @@ test('portfolio static server enforces security headers and blocks non-public fi
     assert.equal(home.headers.get('x-frame-options'), 'DENY');
     assert.match(home.headers.get('content-security-policy'), /style-src 'self'/);
 
+    const portrait = await fetch(`${baseUrl}/assets/voxel-portrait.jpg`);
+    assert.equal(portrait.status, 200);
+    assert.equal(portrait.headers.get('content-type'), 'image/jpeg');
+
     const blockedPkg = await fetch(`${baseUrl}/package.json`);
     assert.equal(blockedPkg.status, 404);
 
@@ -83,6 +87,7 @@ test('portfolio static server enforces security headers and blocks non-public fi
     const blockedDot = await fetch(`${baseUrl}/.gitignore`);
     assert.equal(blockedDot.status, 404);
   } finally {
+    server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
   }
 });
