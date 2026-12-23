@@ -78,6 +78,12 @@ test('portfolio static server enforces security headers and blocks non-public fi
     assert.equal(portrait.status, 200);
     assert.equal(portrait.headers.get('content-type'), 'image/jpeg');
 
+    const effectsCss = await fetch(`${baseUrl}/styles/effects.css`);
+    assert.equal(effectsCss.status, 200);
+
+    const floatingJs = await fetch(`${baseUrl}/src/effects/FloatingLines.js`);
+    assert.equal(floatingJs.status, 200);
+
     const blockedPkg = await fetch(`${baseUrl}/package.json`);
     assert.equal(blockedPkg.status, 404);
 

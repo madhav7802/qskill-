@@ -5,6 +5,9 @@ import { renderSkillCard } from './components/SkillCard.js';
 import { renderProjectCard } from './components/ProjectCard.js';
 import { renderTimelineItem } from './components/TimelineItem.js';
 import { closeProjectModal, openProjectModal } from './components/Modal.js';
+import { initFloatingLines } from './effects/FloatingLines.js';
+import { initBorderGlow } from './effects/BorderGlow.js';
+import { initTrueFocus } from './effects/TrueFocus.js';
 
 const state = {
   theme: localStorage.getItem('portfolio_theme') || 'light',
@@ -101,6 +104,7 @@ function renderSkillsSection() {
         ? portfolioData.skills
         : portfolioData.skills.filter((s) => s.category === state.skillCategory);
     gridEl.innerHTML = visible.map(renderSkillCard).join('');
+    initBorderGlow('#skills-grid .skill-card');
     observeReveals();
   };
 
@@ -128,6 +132,7 @@ function renderProjectsSection() {
 
     gridEl.innerHTML = filtered.map(renderProjectCard).join('');
     emptyEl.classList.toggle('hidden', filtered.length > 0);
+    initBorderGlow('#projects-grid .project-card');
     observeReveals();
   };
 
@@ -291,6 +296,17 @@ function init() {
   renderTimelineSection();
   setupContactSection();
   setupActiveNavAndFooter();
+
+  initFloatingLines(
+    document.getElementById('hero-floating-lines'),
+    document.getElementById('about')
+  );
+  initTrueFocus(document.getElementById('typed-role'), [
+    'Software Engineer',
+    'Full Stack',
+    '3D & AI Web',
+  ]);
+  initBorderGlow('.hero-card, .contact-form', { initialSweep: true });
 }
 
 init();
