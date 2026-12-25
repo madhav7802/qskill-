@@ -282,9 +282,6 @@ test('rate limiter returns 429 with Retry-After', async () => {
     const effectsCss = await fetch(`${srv.baseUrl}/effects.css`);
     assert.equal(effectsCss.status, 200);
     assert.match(effectsCss.headers.get('content-security-policy'), /style-src 'self'/);
-
-    const effectsJs = await fetch(`${srv.baseUrl}/effects.js`);
-    assert.equal(effectsJs.status, 200);
   } finally {
     await srv.close();
   }

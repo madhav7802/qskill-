@@ -1,5 +1,3 @@
-import { initChromaGlow, initMagneticButtons } from './effects.js?v=4';
-
 const state = {
   user: null,
   products: [],
@@ -150,7 +148,6 @@ function renderCategoryPills(activeCategory) {
     `
     )
     .join('');
-  initMagneticButtons('#category-pills .cat-pill', { strength: 0.16 });
 }
 
 function stockBadge(stock) {
@@ -189,9 +186,6 @@ function renderProducts() {
     `
     )
     .join('');
-
-  initChromaGlow('#products-grid .product-card', { maxTilt: 4.5 });
-  initMagneticButtons('#products-grid .add-cart-btn', { strength: 0.2 });
 }
 
 function openQuickView(productId) {
@@ -320,7 +314,6 @@ async function loadOrders() {
     `
     )
     .join('');
-  initChromaGlow('#orders-list .order-card', { maxTilt: 2.5 });
 }
 
 async function loadAdminDashboard() {
@@ -408,8 +401,6 @@ async function loadAdminDashboard() {
         )
         .join('')
     : `<p class="empty-msg">No audit events recorded yet.</p>`;
-
-  initChromaGlow('#admin-kpis .kpi-card', { maxTilt: 4 });
 }
 
 function switchView(view) {
@@ -772,7 +763,6 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
-  initMagneticButtons('.topbar .btn, .nav-tabs .tab-btn', { strength: 0.16 });
   try {
     const { user } = await api('/api/auth/me');
     setUser(user);
