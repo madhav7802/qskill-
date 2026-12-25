@@ -1,13 +1,3 @@
-/* Subtle SplashCursor Canvas */
-.splash-cursor-canvas {
-  position: fixed;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 45;
-}
-
 /* Ambient LightPillar Glow */
 body {
   position: relative;

@@ -1,4 +1,4 @@
-import { initChromaGlow, initMagneticButtons, initSplashCursor } from './effects.js?v=3';
+import { initChromaGlow, initMagneticButtons } from './effects.js?v=4';
 
 const state = {
   user: null,
@@ -772,7 +772,6 @@ function bindEvents() {
 
 async function init() {
   bindEvents();
-  initSplashCursor(document.getElementById('splash-cursor-canvas'));
   initMagneticButtons('.topbar .btn, .nav-tabs .tab-btn', { strength: 0.16 });
   try {
     const { user } = await api('/api/auth/me');
